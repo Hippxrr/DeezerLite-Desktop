@@ -1,0 +1,12 @@
+/target/
+/dist/
+/src-tauri/gen/
+*.exe
+*.dmg
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
