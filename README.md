@@ -50,7 +50,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 - **Selectable quality**: FLAC, MP3 320 kbps or MP3 128 kbps, depending on the subscription.
 - **Gapless playback**, plus an adjustable **crossfade** from 0 to 10 s.
 - **5-band equalizer** (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with 13 presets and a custom mode.
-- **Even volume across tracks** (optional) and an adjustable gain.
+- **Adjustable gain**.
 - **Output device** of your choice, and a volume slider for the app alone or linked to the system volume.
 - **Weak networks**: after a cut, the stream resumes where it stopped instead of restarting the track.
 - **Resume on launch**: the last session comes back (can be turned off).
