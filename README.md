@@ -25,7 +25,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 |---|---|
 | **Runs on** | Windows, with Microsoft's WebView2 (the installer adds it if it is missing). macOS 13 or later, Intel and Apple silicon |
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
-| **Get it** | No release yet: take the [latest build](#on-github), or [build it yourself](#-building) |
+| **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) (recommended), or [build it yourself](#-building) (newest code, may have bugs) |
 | **Install** | Windows installer or macOS `.dmg`. Neither is signed: see [Install](#-install) for the first launch |
 | **Language** | French only for now |
 | **Version** | 3.1.0, the same on both systems |
@@ -56,7 +56,7 @@ comes from this repository, or that you built yourself.
 
 ### Windows
 
-1. Run `DeezerLite-x.x.x-setup.exe`.
+1. Download `DeezerLite-x.x.x-setup.exe` from the [latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) and run it.
 2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
 
 It installs for your user only, without administrator rights. A newer installer updates the app and keeps your settings and your
@@ -64,7 +64,7 @@ session.
 
 ### macOS
 
-1. Open `DeezerLite-x.x.x.dmg` and drag **Deezer Lite** to **Applications**.
+1. Download `DeezerLite-x.x.x.dmg` from the [latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest), open it and drag **Deezer Lite** to **Applications**.
 2. Open the app. macOS blocks it: go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 3. If macOS says that the app is damaged, run this in the Terminal, then open it again:
 
@@ -185,7 +185,8 @@ Three ways to get the app from the code:
 
 A PC cannot build the Mac app, nor a Mac the Windows app: for both, use GitHub.
 
-> ⚠️ A build from `main` contains work in progress: it can have bugs, or features that are not finished.
+> ⚠️ **For everyday use, prefer the [latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest).** A build from `main` contains work in progress: it can have
+> bugs, or features that are not finished.
 
 ### On GitHub
 
