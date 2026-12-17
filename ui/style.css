@@ -955,7 +955,9 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .hs-years { flex-wrap: wrap; border-radius: 20px; }
 .hs-bars { display: flex; align-items: flex-end; gap: 4px; height: 190px; padding: 14px 16px 10px; background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); }
 .hs-col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
-.hs-col:hover .hs-bar { filter: brightness(1.25); }
+.hs-peak { margin: -4px 0 10px; color: var(--muted); font-weight: 600; }
+.hs-bar { opacity: .5; }
+.hs-col.best .hs-bar, .hs-col:hover .hs-bar { opacity: 1; }
 .hs-val, .hs-name { flex: none; height: 16px; color: var(--muted); font-size: 11px; line-height: 16px; white-space: nowrap; }
 .hs-name { height: 18px; line-height: 20px; }
 /* 34px : la valeur et le nom, au-dessus et au-dessous de la barre (hauteur calculée dans la page). */

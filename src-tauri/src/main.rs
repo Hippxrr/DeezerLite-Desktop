@@ -326,20 +326,20 @@ fn continue_with(state: State<'_, AppState>, tracks: Vec<TrackInfo>, from: Optio
 }
 
 #[tauri::command]
-fn queue_remove(state: State<'_, AppState>, index: usize) -> Result<(), IpcError> {
-    Ok(state.player.send(PlayerCmd::QueueRemove { index })?)
+fn queue_remove(state: State<'_, AppState>, index: usize, id: i64) -> Result<(), IpcError> {
+    Ok(state.player.send(PlayerCmd::QueueRemove { index, id })?)
 }
 
 #[tauri::command]
-fn queue_move(state: State<'_, AppState>, from: usize, to: usize) -> Result<(), IpcError> {
-    Ok(state.player.send(PlayerCmd::QueueMove { from, to })?)
+fn queue_move(state: State<'_, AppState>, from: usize, to: usize, id: i64) -> Result<(), IpcError> {
+    Ok(state.player.send(PlayerCmd::QueueMove { from, to, id })?)
 }
 
 #[tauri::command]
-fn queue_play(state: State<'_, AppState>, index: usize) -> Result<(), IpcError> {
+fn queue_play(state: State<'_, AppState>, index: usize, id: i64) -> Result<(), IpcError> {
     // Nouvelle demande de lecture : un Flow encore en attente ne remplace plus le titre choisi (avant, il le coupait).
     PLAY_GEN.fetch_add(1, Ordering::SeqCst);
-    Ok(state.player.send(PlayerCmd::QueuePlay { index })?)
+    Ok(state.player.send(PlayerCmd::QueuePlay { index, id })?)
 }
 
 /// Fondu enchaîné en ms (0 = désactivé). Appliqué directement, sans file de messages.
@@ -1347,19 +1347,25 @@ async fn history_file(app: &AppHandle, api: &DeezerClient) -> Option<PathBuf> {
 struct HistoryPage {
     /// Dernier import d'un fichier (secondes Unix).
     imported: u64,
+    /// Place prise sur l'ordinateur, en octets.
+    size: u64,
     #[serde(flatten)]
     stats: dz_api::HistoryStats,
 }
 
 /// Stats d'une année (0 : toutes), en minutes ou en écoutes. `None` : aucun fichier importé. Calculées ici, sans réseau.
+/// `zone` : heure locale, voir `dz_api::History::stats`.
 #[tauri::command]
-async fn history_stats(app: AppHandle, state: State<'_, AppState>, year: u32, by_time: bool) -> Result<Option<HistoryPage>, IpcError> {
+async fn history_stats(
+    app: AppHandle, state: State<'_, AppState>, year: u32, by_time: bool, zone: Vec<(u64, i32)>,
+) -> Result<Option<HistoryPage>, IpcError> {
     let Some(file) = history_file(&app, &state.api).await else { return Ok(None) };
     let read = tauri::async_runtime::spawn_blocking(move || {
-        let stats = dz_api::History::from_json(&std::fs::read(&file).ok()?)?.stats(year, by_time)?;
+        let stats = dz_api::History::from_json(&std::fs::read(&file).ok()?)?.stats(year, by_time, &zone)?;
         // Réécrit à chaque import, jamais autrement : sa date est celle du dernier.
-        let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok()?;
-        Some(HistoryPage { imported: written.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()), stats })
+        let meta = std::fs::metadata(&file).ok()?;
+        let imported = meta.modified().ok()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        Some(HistoryPage { imported, size: meta.len(), stats })
     });
     read.await.map_err(|e| IpcError::Other(e.to_string()))
 }

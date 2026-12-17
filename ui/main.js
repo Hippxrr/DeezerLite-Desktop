@@ -944,7 +944,8 @@ function start() {
   // image à une autre taille ne compte pas comme un changement.
   const PIN_KINDS = new Set(["playlist", "album", "artist"]);
   const samePicture = (a, b) => (a ?? "").split("/").slice(0, -1).join("/") === (b ?? "").split("/").slice(0, -1).join("/");
-  function refreshPins(cards) {
+  // `counts` : nombre de titres des playlists aussi (liste de tes playlists seulement : ailleurs, il est écrit autrement).
+  function refreshPins(cards, counts = false) {
     let changed = false;
     for (const c of cards) {
       if (!PIN_KINDS.has(c.kind)) continue;
@@ -953,8 +954,9 @@ function start() {
       const p = homeItems[i];
       const cover = c.cover_url && !samePicture(c.cover_url, p.cover_url) ? c.cover_url : p.cover_url;
       const title = c.title || p.title;
-      if (cover === p.cover_url && title === p.title) continue;
-      homeItems[i] = { ...p, cover_url: cover, title };
+      const subtitle = counts && c.kind === "playlist" ? c.subtitle : p.subtitle;
+      if (cover === p.cover_url && title === p.title && subtitle === p.subtitle) continue;
+      homeItems[i] = { ...p, cover_url: cover, title, subtitle };
       changed = true;
     }
     if (!changed) return;
@@ -1159,7 +1161,7 @@ function start() {
     const load = () => invoke("user_playlists").then((pl) => {
       if (gen !== profileGen) return playlistsCache ?? []; // liste du profil d'avant
       const before = playlistsCache;
-      playlistsCache = pl; playlistsAt = Date.now(); cleanupCovers(pl, before); refreshPins(pl);
+      playlistsCache = pl; playlistsAt = Date.now(); cleanupCovers(pl, before); refreshPins(pl, true);
       saveStartupCopy();
       return pl;
     });
@@ -2594,7 +2596,7 @@ function start() {
         const c = await invoke({ playlists: "user_playlists", albums: "user_albums", artists: "user_artists" }[tab]);
         if (tab === "albums" || tab === "artists") favorites[tab === "albums" ? "album" : "artist"] = Promise.resolve(new Set(c.map((x) => x.id)));
         if (!alive(token)) return;
-        refreshPins(c);
+        refreshPins(c, tab === "playlists");
         // Un élément affiché à l'accueil n'apparaît plus dans la Bibliothèque, sauf les albums : tous, même épinglés (comme
         // sur iPhone). Avant, un album aimé puis épinglé semblait absent de ses albums.
         let list = applyLibOrder(tab, (tab === "playlists" ? [FLOW_CARD, LOVED_CARD, MP3_CARD, ...(podcastsOn ? [PODCASTS_CARD] : []), ...c] : c).filter((x) => tab === "albums" || !onHome(x)));
@@ -2706,6 +2708,20 @@ function start() {
   const fmtCount = (n) => n.toLocaleString("fr-FR");
   // Les dates du fichier sont l'heure affichée, comptée comme en UTC.
   const historyDay = (at, options = { day: "numeric" }, timeZone = "UTC") => new Date(at * 1000).toLocaleDateString("fr-FR", { ...options, month: "long", year: "numeric", timeZone }).replace(/^1 /, "1er ");
+  // Décalages de l'heure de l'ordinateur depuis 2007 (année de Deezer), changements d'heure compris : [secondes Unix, décalage].
+  // Les dates du fichier sont en heure universelle.
+  const historyZone = () => {
+    const offset = (at) => -new Date(at * 1000).getTimezoneOffset() * 60;
+    const list = [[0, offset(1167609600)]];
+    let last = list[0][1];
+    for (let day = 1167609600; day < Date.now() / 1000; day += 86400) {
+      if (offset(day + 86400) === last) continue;
+      let at = day;
+      while (offset(at) === last) at += 900;
+      list.push([at, last = offset(at)]);
+    }
+    return list;
+  };
   // Images et pages déjà cherchées ; `null` : rien de sûr chez Deezer.
   const historyLinks = new Map();
   // Import ou demande à Deezer en cours, et page à recalculer après : partagés, la page peut être quittée puis rouverte
@@ -2715,11 +2731,11 @@ function start() {
 
   async function allStats(body, p, token) {
     if (!body.children.length) body.replaceChildren(h("p", { class: "empty" }, "Calcul de tes stats…"));
-    // Année (0 : toutes) et unité, gardées avec la page : retrouvées avec « Retour ».
-    const year = p.hy ?? 0, byTime = !!p.ht;
+    // Année (0 : toutes), unité et onglet, gardés avec la page : retrouvés avec « Retour ».
+    const year = p.hy ?? 0, byTime = p.ht ?? true, charting = !!p.hc;
     const ask = ++historyAsk;
     let s;
-    try { s = await invoke("history_stats", { year, byTime }); }
+    try { s = await invoke("history_stats", { year, byTime, zone: historyZone() }); }
     catch (e) {
       if (alive(token)) {
         body.replaceChildren(h("p", { class: "empty" }, `Stats indisponibles : ${friendly(e)}`),
@@ -2736,12 +2752,14 @@ function start() {
     const plays = (n) => `${fmtCount(n)} écoute${n > 1 ? "s" : ""}`;
     const tile = (v, label, note) => h("div", { class: "mm-tile" }, h("div", { class: "mm-value" }, v), h("div", { class: "mm-label" }, label), note ? h("div", { class: "mm-note" }, note) : null);
 
-    // Barres : nom complet et valeur au survol ; valeur écrite au-dessus quand il y a la place.
+    // Barres : la plus haute en toutes lettres au-dessus, ou celle survolée ; valeur écrite sur chacune quand il y a la place.
     const bars = (title, values, names, axis) => {
-      const top = Math.max(1, ...values);
-      return h("section", { class: "shelf" }, h("h2", {}, title),
-        h("div", { class: "hs-bars" }, values.map((v, i) =>
-          h("div", { class: "hs-col", title: `${names[i]} · ${byTime ? fmtMinutes(v) : plays(v)}` },
+      const top = Math.max(1, ...values), best = values.indexOf(Math.max(...values));
+      const label = (i) => `${names[i]} · ${byTime ? fmtMinutes(values[i]) : plays(values[i])}`;
+      const line = h("p", { class: "hs-peak" }, `Le plus : ${label(best)}`);
+      return h("section", { class: "shelf" }, h("h2", {}, title), line,
+        h("div", { class: "hs-bars", onmouseleave: () => { line.textContent = `Le plus : ${label(best)}`; } }, values.map((v, i) =>
+          h("div", { class: `hs-col${i === best ? " best" : ""}`, title: label(i), onmouseenter: () => { line.textContent = label(i); } },
             h("span", { class: "hs-val" }, values.length <= 12 && v ? (byTime ? `${fmtCount(Math.round(v / 60))} h` : fmtCount(v)) : ""),
             h("span", { class: "hs-bar", style: v ? `height:max(2px, calc((100% - 34px) * ${v / top}))` : "height:0" }),
             h("span", { class: "hs-name" }, axis(i))))));
@@ -2756,7 +2774,8 @@ function start() {
             h("span", { class: `yy-day ${d === 0 ? "d0" : d === 5 ? "" : `hs-l${d}`}`, title: `${i + 1} ${MONTH_NAMES[m]}` })))));
         start += len;
       }
-      return h("section", { class: "shelf" }, h("h2", {}, "Jour par jour"), h("div", { class: "yy-cal" }, h("div", { class: "yy-grid" }, rows)));
+      return h("section", { class: "shelf" }, h("h2", {}, "Jour par jour"), h("div", { class: "yy-cal" }, h("div", { class: "yy-grid" }, rows),
+        h("div", { class: "yy-legend" }, h("span", { class: "yy-key" }, "Moins", ["d0", "hs-l1", "hs-l2", "hs-l3", "hs-l4"].map((c) => h("span", { class: `yy-day ${c}` })), "Plus"))));
     };
 
     // Classements, un à la fois. Image et page demandées seulement pour les lignes qui arrivent à l'écran.
@@ -2770,7 +2789,8 @@ function start() {
       return values.join(" · ");
     };
     const rankRow = (kind, t, i) => {
-      const key = `${kind}|${t.title}|${t.artist}`;
+      // Un titre a aussi son code : « Intro » de deux albums du même artiste sont deux lignes.
+      const key = `${kind}|${t.title}|${t.artist}${kind === "track" ? `|${t.isrc}` : ""}`;
       const img = h("img", { src: FALLBACK_COVER, alt: "", class: kind === "artist" ? "round" : null });
       const row = h("button", { class: "mm-track", disabled: true },
         h("span", { class: "mm-rank" }, String(i + 1)), img,
@@ -2805,21 +2825,26 @@ function start() {
       const [, kind, list] = lists[i];
       seen.disconnect();
       rankHost.replaceChildren(h("div", { class: "mm-tracks" }, (all ? list : list.slice(0, 10)).map((t, n) => rankRow(kind, t, n))));
-      if (!all && list.length > 10) rankHost.append(h("button", { class: "btn glass hs-more", onclick: () => showRank(i, true) }, "Voir plus"));
+      if (list.length > 10) rankHost.append(h("button", { class: "btn glass hs-more", onclick: () => showRank(i, !all) }, all ? "Voir moins" : "Voir plus"));
     };
     lists.forEach(([label], i) => rankSeg.append(h("button", { onclick: () => showRank(i) }, label)));
     showRank(p.hr ?? 0);
 
     const updateHost = h("div", {});
     const actions = h("div", { class: "set-actions hs-actions" },
-      h("button", { class: "btn glass", onclick: (e) => { e.currentTarget.remove(); updateHost.replaceChildren(exportCard(false)); } }, "Mettre à jour mes données"),
+      // Le même bouton déplie et replie. Avant, il disparaissait, et la carte ne se refermait plus.
+      h("button", { class: "btn glass", onclick: (e) => {
+        const open = !updateHost.firstChild;
+        updateHost.replaceChildren(...(open ? [exportCard(false)] : []));
+        e.currentTarget.textContent = open ? "Replier la mise à jour" : "Mettre à jour mes données";
+      } }, "Mettre à jour mes données"),
       h("button", { class: "btn glass danger-btn", onclick: async () => {
         // Un import en cours les remettrait juste après.
         if (historyBusy) { toast("Attends la fin de la mise à jour."); return; }
         if (!await askConfirm("Supprimer ces données ?", "Les écoutes sont effacées de cet ordinateur, pas de Deezer.", "Supprimer", true)) return;
         try { await invoke("delete_history"); } catch (e) { err(e); return; }
         Object.assign(p, { hy: 0 }); saveNav(); reload();
-      } }, "Supprimer ces données"));
+      } }, `Supprimer ces données (${fmtMo(s.size)})`));
     const perDay = Math.floor(s.plays / Math.max(1, s.listened_days));
     body.replaceChildren(h("div", { class: "mm" },
       h("h1", { class: "hs-title" }, year ? String(year) : "Depuis le début"),
@@ -2830,23 +2855,28 @@ function start() {
         s.years.length > 1 ? h("div", { class: "seg seg-small hs-years" }, [0, ...[...s.years].reverse()].map((y) =>
           h("button", { class: y === year ? "active" : "", onclick: set({ hy: y }) }, y ? String(y) : "Toutes"))) : null,
         h("div", { class: "seg seg-small" },
-          h("button", { class: byTime ? "" : "active", onclick: set({ ht: false }) }, "Écoutes"),
-          h("button", { class: byTime ? "active" : "", onclick: set({ ht: true }) }, "Temps"))),
-      ...(s.plays ? [
+          h("button", { class: byTime ? "active" : "", onclick: set({ ht: true }) }, "Temps"),
+          h("button", { class: byTime ? "" : "active", onclick: set({ ht: false }) }, "Écoutes")),
+        s.plays ? h("div", { class: "seg seg-small" },
+          h("button", { class: charting ? "" : "active", onclick: set({ hc: false }) }, "Résumé"),
+          h("button", { class: charting ? "active" : "", onclick: set({ hc: true }) }, "Graphiques")) : null),
+      ...(!s.plays ? [h("p", { class: "empty" }, "Aucune écoute cette année-là.")] : !charting ? [
         h("div", { class: "mm-tiles" },
           tile(fmtMinutes(s.minutes), "d'écoute"),
+          tile(fmtMinutes(s.minutes_per_day), "par jour en moyenne", `${fmtMinutes(Math.floor(s.minutes / Math.max(1, s.listened_days)))} les jours d'écoute`),
           tile(fmtCount(s.plays), "écoutes", `${fmtCount(perDay)} par jour d'écoute`),
           tile(fmtCount(s.artists), "artistes", year ? `dont ${fmtCount(s.discovered)} découverts` : null),
           tile(fmtCount(s.tracks), "titres différents", `${fmtCount(s.albums)} albums`),
           tile(fmtCount(s.listened_days), "jours d'écoute", `${fmtCount(s.streak)} d'affilée au plus`),
           tile(value(s.best_day_value), "Jour record", historyDay(s.best_day))),
+        h("section", { class: "shelf" }, h("h2", {}, "Tes classements"), rankSeg, rankHost),
+      ] : [
         year ? bars("Par mois", s.by_month, MONTH_NAMES, (i) => MONTH_SHORT[i])
           : s.years.length > 1 ? bars("Par année", s.by_year, s.years, (i) => String(s.years[i])) : null,
         year ? calendar() : null,
-        bars("Par heure", s.by_hour, s.by_hour.map((_, i) => `${i} h`), (i) => (i % 3 ? "" : `${i} h`)),
+        bars("Par heure", s.by_hour, s.by_hour.map((_, i) => `${i} h – ${i + 1} h`), (i) => (i % 3 ? "" : `${i} h`)),
         bars("Par jour de la semaine", s.by_weekday, WEEK_DAYS, (i) => WEEK_DAYS[i].slice(0, 3)),
-        h("section", { class: "shelf" }, h("h2", {}, "Tes classements"), rankSeg, rankHost),
-      ] : [h("p", { class: "empty" }, "Aucune écoute cette année-là.")]).filter(Boolean),
+      ]).filter(Boolean),
       s.untimed ? h("p", { class: "hint mm-foot" }, `Deezer n'a pas noté le temps de ${fmtCount(s.untimed)} écoute${s.untimed > 1 ? "s" : ""} : le vrai temps est plus long.`) : null,
       actions, updateHost,
       h("p", { class: "hint mm-foot" }, "Calculé sur cet ordinateur à partir de tes données Deezer. Une écoute compte à partir de 30 secondes.")));
@@ -3785,8 +3815,9 @@ function start() {
     }
     resumeEpisodes([t]).then(() => invoke("queue_add", { tracks: [t], next: true })).then(done).catch(err);
   }
-  function queueMove(from, to) {
-    if (!pendingRestore) { invoke("queue_move", { from, to }).catch(err); return; }
+  // `id` : le titre de la ligne (la file du moteur a pu changer depuis son affichage).
+  function queueMove(from, to, id) {
+    if (!pendingRestore) { invoke("queue_move", { from, to, id }).catch(err); return; }
     editPending((q, cur) => {
       q.splice(to, 0, ...q.splice(from, 1));
       if (from === cur) return to;
@@ -3795,8 +3826,8 @@ function start() {
       return cur;
     });
   }
-  function queueRemove(i) {
-    if (!pendingRestore) { invoke("queue_remove", { index: i }).catch(err); return; }
+  function queueRemove(i, id) {
+    if (!pendingRestore) { invoke("queue_remove", { index: i, id }).catch(err); return; }
     if (i === pendingRestore.index) return; // le titre gardé lui-même reste (c'est lui que lecture reprend)
     editPending((q, cur) => { q.splice(i, 1); return i < cur ? cur - 1 : cur; });
   }
@@ -3886,7 +3917,7 @@ function start() {
 
 
   // ------------------------------------------------------------ fichier d'attente
-  let queueTracks = [], queueIndex = 0, qDrag = null, queueTimer;
+  let queueTracks = [], queueIndex = 0, qDrag = null, qDragId = 0, queueTimer;
   const queueEl = $("queue");
 
   let showPast = false;
@@ -3906,9 +3937,9 @@ function start() {
       onkeydown: (e) => {
         if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); e.stopPropagation(); row.click(); }
       },
-      onclick: () => (isCur ? togglePlay() : pendingRestore ? resumeLastSession(i - pendingRestore.index) : askPlay("queue_play", { index: i })),
+      onclick: () => (isCur ? togglePlay() : pendingRestore ? resumeLastSession(i - pendingRestore.index) : askPlay("queue_play", { index: i, id: t.id })),
       oncontextmenu: (e) => showMenu(e, trackMenu(t)),
-      ondragstart: (e) => { qDrag = i; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i)); row.classList.add("dragging"); },
+      ondragstart: (e) => { qDrag = i; qDragId = t.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i)); row.classList.add("dragging"); },
       ondragend: () => { qDrag = null; row.classList.remove("dragging"); $("queue-list").querySelectorAll(".drop-above,.drop-below").forEach((r) => r.classList.remove("drop-above", "drop-below")); },
       ondragover: (e) => {
         if (qDrag === null) return;
@@ -3923,8 +3954,8 @@ function start() {
         const r = row.getBoundingClientRect();
         let to = i + (e.clientY > r.top + r.height / 2 ? 1 : 0);
         if (qDrag < to) to -= 1;
-        const from = qDrag; qDrag = null; clear();
-        if (to !== from) queueMove(from, to);
+        const from = qDrag, id = qDragId; qDrag = null; clear();
+        if (to !== from) queueMove(from, to, id);
       } },
       iconEl("grip", "grip"),
       h("img", { src: t.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
@@ -3932,7 +3963,7 @@ function start() {
       isCur ? h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused"), "aria-label": "En cours de lecture" }, h("i"), h("i"), h("i"))
         : h("span", { class: "qd" }, fmt(t.duration_s * 1000)));
     if (!isCur) {
-      const x = h("button", { class: "icon-btn qx", "aria-label": "Retirer de la file", onclick: (e) => { e.stopPropagation(); queueRemove(i); } });
+      const x = h("button", { class: "icon-btn qx", "aria-label": "Retirer de la file", onclick: (e) => { e.stopPropagation(); queueRemove(i, t.id); } });
       setIcon(x, "x");
       row.append(x);
     }
