@@ -84,7 +84,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Gapless playback**, plus an adjustable **crossfade** from 0 to 10 s.
 - **5-band equalizer** (60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz) with 13 presets and a custom mode.
 - **Adjustable gain**.
-- **Output device** of your choice, and a volume slider for the app alone or linked to the system volume.
+- **Output device** of your choice.
+- **Volume slider** linked to the system volume on macOS; on Windows, for the app alone or linked to the system, as you prefer.
 - **Weak networks**: after a cut, the stream resumes where it stopped instead of restarting the track.
 - **Resume on launch**: the last session comes back (can be turned off).
 
@@ -97,6 +98,9 @@ The same `.dmg` works on Intel and Apple silicon Macs.
   2,000 tracks load in full.
 - **Your own MP3s**: upload them to your Deezer account, trim them, edit their title, artist, album and cover.
 - **Official stats**: Deezer's monthly recap, My Deezer Year and your latest listens.
+- **Stats since the beginning**: every listen Deezer has kept. The app requests your data file from Deezer, fetches it once it is
+  ready (often several days), or imports the one received by email, then works everything out on your computer: listening time,
+  rankings, habits by hour, day and month, record day and longest streak.
 - **Podcasts** (off by default): episodes resume where you stopped, with -15 s / +30 s buttons.
 
 ### Player
@@ -109,7 +113,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 - **Media keys and system media controls**.
 - **Tray icon** on Windows, **menu bar icon** on macOS, with a small player.
-- **Keeps playing with the window closed**: the interface is removed from memory after 5 minutes, the music goes on.
+- **Keeps playing with the window closed**: the app stays in the tray or the menu bar. On Windows, the interface is also removed
+  from memory after 5 minutes.
 - **Keyboard**: space to play or pause, left and right arrows to move by 10 s, up and down for the volume, Esc to go back.
 - **macOS only**: playback and volume in the menu bar, with their shortcuts, and ⌃⌘F for full screen (F11 on Windows).
 - **Windows only**: a warning when Bluetooth headphones fall back to phone quality, and which app caused it when Windows knows.
@@ -153,7 +158,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 ## 🎨 Custom theme
 
-In the app's data folder, `theme.toml` changes the colors and `theme.css`, next to it, is applied as is. Changes show without
+In the app's data folder (Settings → Infos → **Ouvrir le dossier des données**), `theme.toml` changes the colors and `theme.css`, next to it, is applied as is. Changes show without
 restarting.
 
 ```toml
@@ -169,57 +174,161 @@ bg = "#0b0b0f"
 
 ## 🛠 Building
 
-| | On GitHub | On Windows | On a Mac |
-|---|---|---|---|
-| **You need** | A GitHub account | Rust and the Microsoft C++ build tools | Rust and Apple's command-line tools |
-| **You get** | The installer and the `.dmg` | The installer, or a quick test build | The `.dmg`, or a quick test build |
+Three ways to get the app from the code:
 
-Neither system can build the app of the other: without a Mac, the `.dmg` comes from GitHub.
+| | On GitHub | On a Windows PC | On a Mac |
+|---|---|---|---|
+| **You need** | A GitHub account | Windows 10 or 11, 64-bit | macOS 13 or later |
+| **You get** | The Windows installer **and** the macOS `.dmg` | The Windows installer, or a quick test build | The macOS `.dmg`, or a quick test build |
+| **Free space** | None | About 15 GB, tools included | About 10 GB, tools included |
+| **Good for** | Trying the newest code, or getting the `.dmg` without a Mac | Changing the code | Changing the code |
+
+A PC cannot build the Mac app, nor a Mac the Windows app: for both, use GitHub.
+
+> ⚠️ A build from `main` contains work in progress: it can have bugs, or features that are not finished.
 
 ### On GitHub
 
-Each push to `main` (except those marked `[skip ci]`) builds both apps with [`desktop.yml`](.github/workflows/desktop.yml).
+Each push to `main` (except those marked `[skip ci]`) builds both apps with [`desktop.yml`](.github/workflows/desktop.yml), on
+GitHub's own Windows and Mac machines. There is nothing to install.
 
-**The latest build**: open [Actions](https://github.com/Hippxrr/DeezerLite-Desktop/actions/workflows/desktop.yml), pick the latest
-run with a green check, and download the Windows or Mac file under **Artifacts**. GitHub asks you to be signed in, keeps the
-files for 7 days and delivers them as a ZIP: unzip it first. These builds contain work in progress and can have bugs.
+**The latest build**
 
-**Your own build**:
+1. Sign in to GitHub: downloads are refused otherwise.
+2. Open [Actions](https://github.com/Hippxrr/DeezerLite-Desktop/actions/workflows/desktop.yml) and pick the latest run with a
+   green check.
+3. At the bottom of its page, under **Artifacts**, download the file for your system:
+
+| System | Artifact |
+|---|---|
+| Windows | `DeezerLite-x.x.x-setup.exe` |
+| macOS, Intel and Apple silicon | `DeezerLite-x.x.x.dmg` |
+
+4. GitHub delivers it as a ZIP: unzip it, then follow [Install](#-install).
+
+Files are kept for 7 days. If they are gone, make your own build.
+
+**Your own build**
 
 1. Fork the repository, then open the **Actions** tab of your fork and enable workflows.
-2. Pick **Desktop (Windows et Mac)**, then **Run workflow**.
-3. When the run is green, open it and download the files under **Artifacts**.
+2. On the left, pick **Desktop (Windows et Mac)**, then **Run workflow** → **Run workflow**.
+3. When the run is green, open it and download the files as above.
 
-No secret or setting is needed.
+No secret or setting is needed. The first run is the longest: the next ones reuse what was already compiled.
 
 ### On Windows
 
-1. Install the [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development
-   with C++**, then [Rust](https://rustup.rs).
-2. Get the code: `git clone https://github.com/Hippxrr/DeezerLite-Desktop.git`, or **Code** → **Download ZIP**.
-3. Double-click `build.bat` and choose:
-   - **Dev**: quick build to try a change, in `dist\deezer-lite-dev.exe`. It uses the same settings and session as the
-     installed app.
-   - **Setup**: the installer, in `dist\Deezer-Lite-Setup.exe`. The first time, it also installs `tauri-cli`.
+#### 1. One-time setup
+
+Open **PowerShell** and run these commands one at a time.
+
+**Microsoft C++ Build Tools** (several GB, it takes a while):
+
+```powershell
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+**Rust**:
+
+```powershell
+winget install -e --id Rustlang.Rustup
+```
+
+**Git**:
+
+```powershell
+winget install -e --id Git.Git
+```
+
+Close PowerShell and open it again, so that it finds the new tools. Without `winget`, see the
+[Tauri prerequisites](https://tauri.app/start/prerequisites/) for the same tools as regular downloads.
+
+#### 2. Get the code
+
+```powershell
+cd ~
+git clone https://github.com/Hippxrr/DeezerLite-Desktop.git
+```
+
+Without Git: on the repository page, click **Code** → **Download ZIP**, and unzip it.
+
+#### 3. Build
+
+Open the `DeezerLite-Desktop` folder and double-click **`build.bat`**, then choose:
+
+| Choice | What it makes | File | Time |
+|---|---|---|---|
+| **1 · Setup** | The installer, fully optimized | `dist\Deezer-Lite-Setup.exe` | About 5 minutes, plus a few more the first time to install `tauri-cli` |
+| **2 · Dev** | A quick build to try a change, nothing to install | `dist\deezer-lite-dev.exe` | One or two minutes the first time, then much less |
+
+From a terminal, `.\build.bat setup` and `.\build.bat dev` do the same without the menu.
+
+- Quit Deezer Lite first (right-click on its tray icon → **Quitter**): otherwise **Dev** offers to close it, and **Setup** closes
+  it without asking.
+- The Dev build uses the same settings and session as the installed app, and only one of them can run at a time. It is slower than
+  the installed app: that is normal, it is not optimized.
 
 ### On a Mac
 
-1. Install Apple's tools with `xcode-select --install`, [Rust](https://rustup.rs), then `tauri-cli`:
+#### 1. One-time setup
+
+Open the **Terminal** and run these commands one at a time.
+
+**Apple's command-line tools** (a window opens: click **Install** and wait until it is done). The full Xcode is not needed:
+
+```bash
+xcode-select --install
+```
+
+**Rust** (accept the default options):
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Close the Terminal and open it again, then install **tauri-cli** (a few minutes):
 
 ```bash
 cargo install tauri-cli --version "^2" --locked
 ```
 
-2. Get the code and build the `.dmg`, in `dist/`:
+#### 2. Get the code
 
 ```bash
+cd ~
 git clone https://github.com/Hippxrr/DeezerLite-Desktop.git
-cd DeezerLite-Desktop
+```
+
+#### 3. Build
+
+```bash
+cd ~/DeezerLite-Desktop
 bash scripts/build-dmg.sh
 ```
 
-It is made for the chip of your Mac; add `--universal` for one that works on both Intel and Apple silicon, like on GitHub. For a
-quick test without a `.dmg`: `cargo run -p deezer-lite`.
+It ends with `✅ dist/DeezerLite-x.x.x.dmg`. To open that folder: `open dist`.
+
+- This `.dmg` is made for the chip of your Mac. For one that works on both Intel and Apple silicon, like on GitHub, use
+  `bash scripts/build-dmg.sh --universal` (about twice as long).
+- macOS may ask to let the Terminal control the Finder: accept, it is used to lay out the window of the `.dmg`.
+- For a quick test without a `.dmg`: `cargo run -p deezer-lite`.
+
+### Updating
+
+Run `git pull` in the folder (or download the ZIP again), then build again. Your settings and your session are kept.
+
+### If something goes wrong
+
+| Message | Fix |
+|---|---|
+| `"cargo" was not found` (Windows), `Rust introuvable` (Mac) | Install Rust, then close and reopen the terminal |
+| `linker 'link.exe' not found` (Windows) | The C++ Build Tools are missing: run their command again |
+| `Outils d'Apple introuvables` (Mac) | Run `xcode-select --install` |
+| `tauri-cli introuvable` (Mac) | Run `cargo install tauri-cli --version "^2" --locked` |
+| `error running bundle_dmg.sh` (Mac) | Allow the Terminal to control the Finder in **System Settings → Privacy & Security → Automation**, or run `CI=true bash scripts/build-dmg.sh` to skip the layout |
+| `Access is denied` on `deezer-lite.exe` (Windows) | The app is still running: quit it from its tray icon |
+| `No space left on device`, or not enough space on the disk | Delete the `target` folder: it is created again at the next build |
+| Windows blocks the file with no **Run anyway** button | Smart App Control is on, and it refuses every unsigned app |
 
 ### Tests
 

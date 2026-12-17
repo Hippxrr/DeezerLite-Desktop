@@ -132,6 +132,8 @@ echo    Setup created  (version %VER%)
 echo  ==========================================
 echo    dist\Deezer-Lite-Setup.exe
 echo.
+rem Double-click: the window stays open to show the result.
+if "%~1"=="" pause
 goto fin
 
 :fin_erreur
