@@ -1,0 +1,21 @@
+[package]
+name = "dz-os"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+keyring.workspace = true
+souvlaki.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Pool de libération autour des appels à MediaPlayer (même version que celle de l'app).
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+# Volume principal de Windows (Core Audio) ; même version que celle déjà utilisée par Tauri.
+# Lecture des photos HEIC par Windows (WIC) : `Win32_Graphics_Imaging`.
+# `implement` (objets que Windows rappelle : volume et sortie par défaut changés) : ses chemins visent `windows_core`.
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_Graphics_Imaging"] }

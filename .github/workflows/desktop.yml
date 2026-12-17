@@ -1,0 +1,119 @@
+# Construit l'installateur Windows et le .dmg du Mac (Intel et puce Apple), publiés comme artefacts du run (7 jours).
+# Release : seulement pour une étiquette « vX.Y.Z » poussée exprès, dont le message est le texte de la release
+# (`git tag -a --cleanup=verbatim -F notes.txt`) : aucune note de version dans le code.
+name: Desktop (Windows et Mac)
+
+# À chaque push sur main (un push suivant arrête le build en cours), ou à la main : onglet Actions > Run workflow.
+# Une étiquette posée sur un commit « [skip ci] » ne lance rien.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Lecture seule pour le build ; seul le job `release` peut écrire.
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # le même sur les deux machines (Git Bash sur Windows)
+
+jobs:
+  app:
+    # Commit « [release] » : son étiquette, poussée en même temps, le compile déjà.
+    if: github.ref_type == 'tag' || !contains(github.event.head_commit.message, '[release]')
+    strategy:
+      fail-fast: false # l'un échoue : l'autre va quand même au bout
+      matrix:
+        include:
+          - os: Windows
+            runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+            build: --target x86_64-pc-windows-msvc
+            bundle: target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            suffix: -setup.exe
+          - os: Mac
+            runner: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            build: --target universal-apple-darwin
+            bundle: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            suffix: .dmg
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      # Masque un avertissement de Rust sur `block` (dépendance de souvlaki, sans mise à jour disponible).
+      CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version de l'app
+        run: |
+          # Écrite à un seul endroit : Cargo.toml.
+          version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' Cargo.toml | head -1)
+          [ -n "$version" ] || { echo "::error::Version introuvable dans Cargo.toml"; exit 1; }
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "APP_FILE=DeezerLite-$version${{ matrix.suffix }}" >> "$GITHUB_ENV"
+
+      - name: Étiquette de la release
+        if: github.ref_type == 'tag'
+        # Vérifié avant de compiler : étiquette et version identiques, notes de version présentes. Étiquette relue chez
+        # GitHub : `checkout` la remplace par une étiquette simple, sans son message.
+        run: |
+          [ "$GITHUB_REF_NAME" = "v$APP_VERSION" ] || { echo "::error::Étiquette $GITHUB_REF_NAME, mais version $APP_VERSION"; exit 1; }
+          git fetch -q --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag ] || { echo "::error::$GITHUB_REF_NAME n'a pas de notes (étiquette simple)"; exit 1; }
+
+      - name: Rust
+        run: rustup target add ${{ matrix.targets }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilation et installateur
+        run: |
+          # Outil de Tauri déjà compilé (npm) : avant, `cargo install tauri-cli` le compilait pendant plusieurs minutes.
+          cd src-tauri
+          npx --yes @tauri-apps/cli@2 build --ci ${{ matrix.build }}
+
+      - name: Fichier à publier
+        run: |
+          mkdir -p build
+          cp ${{ matrix.bundle }} "build/$APP_FILE"
+          du -h "build/$APP_FILE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_FILE }}
+          path: build/${{ env.APP_FILE }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Les deux fichiers ensemble, ou rien : un des deux builds raté = pas de release.
+  release:
+    needs: app
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q --force --no-tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.txt"
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag \
+            --title "DeezerLite Desktop ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.txt"

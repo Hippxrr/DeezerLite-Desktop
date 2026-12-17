@@ -1,0 +1,35 @@
+[package]
+name = "deezer-lite"
+edition.workspace = true
+version.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+tauri.workspace = true
+tauri-plugin-single-instance = "2"
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+thiserror.workspace = true
+dz-api.workspace = true
+dz-core.workspace = true
+dz-theme.workspace = true
+dz-os.workspace = true
+dz-audio.workspace = true
+dz-decrypt.workspace = true
+
+# Suivi de la souris sur la fenêtre pochette (voir `cover_hover.rs`) : mêmes versions que celles déjà utilisées par Tauri.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSTrackingArea", "NSEvent"] }
+
+# Vidage du cache de la fenêtre (WebView2, voir `clear_cache`) : déjà compilées pour Tauri, mêmes versions.
+[target.'cfg(windows)'.dependencies]
+# Déjà utilisé par Tauri (même version) : lecture des apps qui utilisent le micro (voir `mic_apps`).
+winreg = "0.56"
+webview2-com = "0.39"
+windows-core = "0.62"

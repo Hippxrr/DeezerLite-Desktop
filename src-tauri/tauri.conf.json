@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Deezer Lite",
+  "identifier": "dev.local.deezerlite",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [
+      { "label": "main", "title": "Deezer Lite", "width": 1000, "height": 640, "minWidth": 720, "minHeight": 520, "decorations": true, "maximized": true, "backgroundColor": "#0b0b0f", "dragDropEnabled": false, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-sync --no-pings" }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.dzcdn.net; media-src blob:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Deezer Lite",
+    "shortDescription": "Client Deezer léger pour Windows et Mac",
+    "longDescription": "Client de bureau léger pour Deezer : lecture sans coupure, fondu enchaîné, thèmes, aucune télémétrie.",
+    "category": "Music",
+    "copyright": "Copyright (c) 2026 Deezer Lite",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "windows": {
+      "allowDowngrades": true,
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "installerIcon": "icons/icon.ico", "compression": "lzma", "installMode": "currentUser", "languages": ["French"], "displayLanguageSelector": false, "startMenuFolder": "Deezer Lite" }
+    }
+  }
+}

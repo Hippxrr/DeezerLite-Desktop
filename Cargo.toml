@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "src-tauri"]
+
+[workspace.package]
+edition = "2021"
+# Version de l'app, sur Windows et sur Mac : changée ici seulement (tauri.conf.json, les scripts et le workflow la lisent ici).
+version = "3.1.0"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+# --- internes
+dz-api = { path = "crates/dz-api" }
+dz-stream = { path = "crates/dz-stream" }
+dz-audio = { path = "crates/dz-audio" }
+dz-theme = { path = "crates/dz-theme" }
+dz-os = { path = "crates/dz-os" }
+dz-core = { path = "crates/dz-core" }
+dz-decrypt = { path = "crates/dz-decrypt" }
+
+# --- déchiffrement
+md-5 = "0.10"
+blowfish = "0.9"
+
+# --- runtime / réseau
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "http2", "json", "stream", "gzip"] }
+reqwest_cookie_store = "0.8"
+futures-util = "0.3"
+url = "2"
+
+# --- données
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+tracing = "0.1"
+
+# --- audio
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "ogg", "vorbis", "aac", "isomp4"] }
+cpal = "0.15"
+rtrb = "0.3"        # ring buffer lock-free décodeur -> callback cpal
+rubato = "0.15"     # resampling si le device refuse la fréquence du flux
+
+# --- OS
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+souvlaki = "0.8"
+notify = "7"
+notify-debouncer-mini = "0.5"
+
+# --- UI
+# « macos-private-api » : fenêtres transparentes sous macOS (fenêtre de l'icône). Sans effet sous Windows ; doit correspondre à `macOSPrivateApi` dans tauri.conf.json.
+tauri = { version = "2", default-features = false, features = ["wry", "tray-icon", "image-png", "macos-private-api"] }
+tauri-build = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Copies de cpal et de souvlaki, corrigées seulement pour le Mac (voir vendor/*/README-deezer-lite.md) : même code que
+# l'original sur Windows.
+[patch.crates-io]
+cpal = { path = "vendor/cpal" }
+souvlaki = { path = "vendor/souvlaki" }

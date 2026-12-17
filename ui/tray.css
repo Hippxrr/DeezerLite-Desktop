@@ -1,0 +1,40 @@
+/* Fenêtre flottante de l'icône de la zone de notification */
+html, body.tray { background: transparent; height: 100%; overflow: hidden; }
+body.tray { display: flex; align-items: flex-end; justify-content: center; padding: 8px; }
+/* Mac : la fenêtre s'ouvre sous l'icône de la barre des menus, la carte est donc collée en haut. */
+html.mac body.tray { align-items: flex-start; }
+
+.tray-card { width: 100%; display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 22px;
+  background: rgba(24, 24, 30, .985); border: 1px solid var(--line); box-shadow: 0 16px 44px rgba(0, 0, 0, .6); animation: pop .22s var(--ease); }
+@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+html.mac .tray-card { animation-name: pop-down; }
+@keyframes pop-down { from { opacity: 0; transform: translateY(-10px) scale(.97); } }
+
+.now { display: grid; grid-template-columns: 68px 1fr; gap: 14px; align-items: center; padding: 2px 2px 10px; border-bottom: 1px solid var(--line); }
+.now img { width: 68px; height: 68px; border-radius: 14px; object-fit: cover; background: var(--glass); box-shadow: 0 8px 20px rgba(0, 0, 0, .4); }
+.meta { min-width: 0; }
+.meta .t { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .a { color: var(--muted); font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.controls { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 4px 0; }
+.controls .icon-btn { width: 44px; height: 44px; font-size: 21px; }
+.controls .icon-btn.mode { width: 38px; height: 38px; font-size: 18px; }
+.controls .play-btn { width: 58px; height: 58px; font-size: 26px; }
+.controls.off { opacity: .4; pointer-events: none; }
+
+.seek { display: flex; align-items: center; gap: 10px; padding: 0 6px; }
+.seek input { flex: 1; min-width: 0; }
+.seek .time { width: 38px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.seek .time:last-child { text-align: right; }
+.seek.off { opacity: .4; pointer-events: none; }
+
+.vol { display: flex; align-items: center; gap: 8px; padding: 0 4px 6px; }
+.vol input { flex: 1; }
+.vol .icon-btn { width: 36px; height: 36px; font-size: 19px; }
+
+.actions { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line); }
+.row-btn { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border-radius: 12px; text-align: left; font-weight: 600; transition: background .15s; }
+.row-btn:hover, .row-btn:focus-visible { background: rgba(255, 255, 255, .1); }
+.row-btn.danger { color: #ff6b81; }
+.row-btn.danger:hover { background: rgba(255, 107, 129, .14); }
+.ic-wrap { display: grid; place-items: center; width: 20px; height: 20px; font-size: 18px; }

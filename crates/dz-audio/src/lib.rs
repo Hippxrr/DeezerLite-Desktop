@@ -1,0 +1,2222 @@
+//! Moteur audio : décodeur symphonia -> ring buffer lock-free (rtrb) -> callback cpal.
+//!
+//! Un seul thread "engine" possède le flux cpal (non `Send` sous WASAPI), le décodeur courant
+//! et le décodeur suivant (gapless : le flux cpal n'est jamais fermé entre deux pistes).
+//! Le callback cpal ne prend aucun verrou et n'alloue pas.
+
+mod eq;
+mod resample;
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3};
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
+use tokio::sync::mpsc::UnboundedSender;
+
+pub use symphonia::core::io::MediaSource;
+
+use eq::EqState;
+use resample::Resampler;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    #[error("périphérique audio: {0}")]
+    Device(String),
+    #[error("décodage: {0}")]
+    Decode(String),
+}
+
+/// Événements remontés au `Player`.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    /// La piste `id` devient audible (début de lecture ou transition gapless).
+    TrackStarted { id: i64 },
+    /// Pause, reprise, seek ou arrêt traités : l'état partagé est à jour.
+    StateChanged,
+    /// Plus rien à jouer : la dernière piste est terminée.
+    Finished { id: i64 },
+    Error { id: i64, msg: String },
+    /// Le périphérique de sortie a disparu (casque débranché…) : la lecture est mise en pause.
+    DeviceLost,
+    /// `skip_next` demandé alors qu'aucune piste suivante n'était prête (déjà commencée en fondu…).
+    SkipFailed,
+    /// Saut impossible pendant la lecture : le titre entendu est déjà entièrement décodé (sa dernière demi-seconde, ou le
+    /// suivant déjà enchaîné). Le moteur s'est arrêté ; le lecteur recharge le titre à `ms`.
+    SeekFailed { ms: u64 },
+}
+
+/// État partagé avec le reste de l'application. `paused` et `volume` sont lus directement par le
+/// callback audio : les modifier agit sur le son immédiatement, sans passer par une file de messages.
+pub struct Shared {
+    /// Le système prévient quand la sortie par défaut change (Windows) : plus de vérification toutes les 3 s.
+    pub default_watched: AtomicBool,
+    /// Sortie par défaut changée, pas encore vérifiée par le moteur : instant où le système l'a signalé (voir
+    /// `default_output_changed`).
+    pub default_changed: Mutex<Option<Instant>>,
+    /// Plus rien dans le moteur (file terminée, titre en échec, arrêt) : une simple reprise ne jouerait rien.
+    pub idle: AtomicBool,
+    /// Le titre suivant est le titre en cours (« Répéter le titre ») : à la fin, le moteur le rejoue lui-même depuis le
+    /// début, avec ce qu'il a déjà reçu (voir `Engine::set_loop`).
+    pub loop_current: AtomicBool,
+    pub position_ms: AtomicU64,
+    pub duration_ms: AtomicU64,
+    pub playing: AtomicBool,
+    pub current_id: AtomicI64,
+    pub paused: AtomicBool,
+    /// Durée du fondu enchaîné en ms (0 = désactivé).
+    pub crossfade_ms: AtomicU64,
+    /// Fondu enchaîné commencé : temps (ms) pendant lequel le titre sortant s'entend encore une fois le suivant annoncé
+    /// dans `current_id`. Le lecteur l'ajoute à l'écoute du titre sortant (voir dz-core) ; remis à 0 par un vidage (saut,
+    /// autre titre).
+    pub fade_tail_ms: AtomicU64,
+    /// Volume 0.0..=1.0, stocké sous forme de bits f32.
+    pub volume: AtomicU32,
+    /// Gain supplémentaire (facteur linéaire, de ~0,32 à ~4, bits f32) ; au-dessus de 1, un limiteur doux l'accompagne.
+    pub boost: AtomicU32,
+    /// Égaliseur : gain de chaque bande (60 Hz, 230 Hz, 910 Hz, 3,6 kHz, 14 kHz) en dixièmes de dB (-120..=120).
+    pub eq: [AtomicI32; eq::BANDS],
+    /// Description de la sortie ouverte (nom, fréquence, canaux), pour le diagnostic ; vide si aucune.
+    pub out_info: Mutex<String>,
+}
+
+impl Shared {
+    /// Le système signale une autre sortie par défaut : le moteur la vérifie 0,6 s après ce signal (voir `watch_output`).
+    pub fn default_output_changed(&self) {
+        if let Ok(mut at) = self.default_changed.lock() {
+            *at = Some(Instant::now());
+        }
+    }
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            idle: AtomicBool::new(false),
+            loop_current: AtomicBool::new(false),
+            position_ms: AtomicU64::new(0),
+            duration_ms: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            current_id: AtomicI64::new(0),
+            paused: AtomicBool::new(false),
+            crossfade_ms: AtomicU64::new(0),
+            fade_tail_ms: AtomicU64::new(0),
+            volume: AtomicU32::new(0.5f32.to_bits()), // moitié par défaut
+            boost: AtomicU32::new(1.0f32.to_bits()),
+            eq: std::array::from_fn(|_| AtomicI32::new(0)),
+            out_info: Mutex::new(String::new()),
+            default_watched: AtomicBool::new(false),
+            default_changed: Mutex::new(None),
+        }
+    }
+}
+
+enum Cmd {
+    Load { id: i64, src: Box<dyn MediaSource>, ext: Option<String> },
+    QueueNext { id: i64, src: Box<dyn MediaSource>, ext: Option<String> },
+    Pause,
+    Resume,
+    Seek(u64),
+    Stop,
+    /// Oublie la piste suivante préchargée (la file d'attente a changé).
+    ClearNext,
+    /// Passe tout de suite à la piste suivante préchargée (sans la retélécharger) ; `SkipFailed` s'il n'y en a pas.
+    SkipNext,
+    /// Choisit le périphérique de sortie (`None` = périphérique par défaut du système).
+    SetDevice(Option<String>),
+    /// Rouvre la sortie actuelle (iOS : après un appel ou un redémarrage du service audio, l'ancienne est arrêtée sans erreur).
+    ReopenOutput,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    tx: mpsc::Sender<Cmd>,
+    pub shared: Arc<Shared>,
+}
+
+impl Engine {
+    pub fn start(events: UnboundedSender<EngineEvent>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
+        thread::Builder::new()
+            .name("dz-engine".into())
+            .spawn(move || Worker::new(rx, events, s).run())
+            .expect("impossible de lancer le thread audio");
+        Self { tx, shared }
+    }
+
+    pub fn load(&self, id: i64, src: Box<dyn MediaSource>, ext: Option<String>) {
+        let _ = self.tx.send(Cmd::Load { id, src, ext });
+    }
+    /// Piste suivante préchargée : enchaînée sans silence à la fin de la courante.
+    pub fn queue_next(&self, id: i64, src: Box<dyn MediaSource>, ext: Option<String>) {
+        let _ = self.tx.send(Cmd::QueueNext { id, src, ext });
+    }
+    /// Le son s'arrête immédiatement (drapeau lu par le callback) ; la commande met ensuite l'état à jour.
+    pub fn pause(&self) {
+        self.shared.paused.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(Cmd::Pause);
+    }
+    pub fn resume(&self) {
+        self.shared.paused.store(false, Ordering::Relaxed);
+        let _ = self.tx.send(Cmd::Resume);
+    }
+    pub fn seek(&self, ms: u64) { let _ = self.tx.send(Cmd::Seek(ms)); }
+    pub fn stop(&self) { let _ = self.tx.send(Cmd::Stop); }
+    pub fn clear_next(&self) { let _ = self.tx.send(Cmd::ClearNext); }
+    /// « Répéter le titre » : à la fin du titre, rejoué depuis le début sans rien redemander (s'il n'y a pas de suivant
+    /// préparé). Avant, il était redemandé et retéléchargé en entier à chaque tour (environ 30 Mo en FLAC).
+    pub fn set_loop(&self, on: bool) { self.shared.loop_current.store(on, Ordering::Relaxed); }
+    pub fn skip_next(&self) { let _ = self.tx.send(Cmd::SkipNext); }
+    /// Fondu enchaîné entre deux pistes (0 à 12 s ; 0 = enchaînement sans coupure classique).
+    pub fn set_crossfade(&self, ms: u64) { self.shared.crossfade_ms.store(ms.min(12_000), Ordering::Relaxed); }
+    /// Gain en décibels (−10 à +12 dB) : négatif = son plus faible. Au-delà de 0 dB, un limiteur doux évite l'écrêtage brutal.
+    pub fn set_boost_db(&self, db: f32) {
+        let gain = 10f32.powf(db.clamp(-10.0, 12.0) / 20.0);
+        self.shared.boost.store(gain.to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_volume(&self, v: f32) { self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    /// Égaliseur : gain de chaque bande en dB (-12 à +12 ; bandes manquantes : 0). Effet immédiat.
+    pub fn set_eq_bands(&self, gains: &[f32]) {
+        for (i, slot) in self.shared.eq.iter().enumerate() {
+            let db = gains.get(i).copied().unwrap_or(0.0);
+            slot.store((db.clamp(-12.0, 12.0) * 10.0).round() as i32, Ordering::Relaxed);
+        }
+    }
+    /// Périphérique de sortie (`None` = celui du système). Si un titre joue, il continue sur le nouveau périphérique.
+    pub fn set_device(&self, name: Option<String>) { let _ = self.tx.send(Cmd::SetDevice(name)); }
+    pub fn reopen_output(&self) { let _ = self.tx.send(Cmd::ReopenOutput); }
+}
+
+/// Périphériques de sortie disponibles : (noms, nom du périphérique par défaut du système).
+pub fn list_output_devices() -> (Vec<String>, Option<String>) {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.name().ok());
+    let mut names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+    names.sort();
+    names.dedup();
+    (names, default)
+}
+
+/// Délai avant d'arrêter la sortie quand plus rien ne joue (voir `Worker::idle_stop_at`).
+const IDLE_STOP: Duration = Duration::from_secs(30);
+/// En pause, la sortie continue de tourner (sur du silence) pendant ce délai avant de s'arrêter. Un casque Bluetooth
+/// (AirPods…) coupe sa liaison audio quand plus rien n'arrive : la reprise attendait qu'elle se rétablisse (une à deux
+/// secondes sans son). Une reprise dans la minute est maintenant immédiate.
+// 5 min (avant : 60 s) : au-delà, la reprise avec un casque Bluetooth prend 1 à 2 s. La rapidité passe avant ; le prix
+// est un flux de silence qui garde la sortie (et le casque) éveillés pendant la pause.
+const PAUSE_KEEP: Duration = Duration::from_secs(300);
+
+// ---------------------------------------------------------------- sortie cpal
+
+struct OutCtl {
+    played: AtomicU64, // échantillons réellement consommés par le device
+    /// Le flux a signalé une erreur (périphérique retiré…) : le moteur doit le rouvrir.
+    failed: AtomicBool,
+    shared: Arc<Shared>,
+    flush_req: AtomicU64,
+    flush_ack: AtomicU64,
+    /// Vidage : le son à jeter va jusqu'à cet échantillon (compté depuis l'ouverture), c'est-à-dire tout ce qui était écrit
+    /// au moment de la demande. Le son écrit ensuite est gardé, même quand le vidage arrive en retard.
+    flush_upto: AtomicU64,
+}
+
+struct Output {
+    stream: cpal::Stream,
+    /// Flux réellement en marche. En pause, il est arrêté (et non plus nourri de silence) : aucun calcul audio,
+    /// et le système sait que rien ne joue (bouton lecture/pause juste sur l'écran verrouillé d'iOS).
+    running: bool,
+    producer: rtrb::Producer<f32>,
+    /// Échantillons écrits dans le tampon depuis l'ouverture (voir `OutCtl::flush_upto`).
+    pushed: u64,
+    ctl: Arc<OutCtl>,
+    rate: u32,
+    channels: usize,
+    name: String,
+}
+
+/// macOS, sortie fermée : son unité CoreAudio est arrêtée. cpal la garde en vie (référence circulaire) : avec un périphérique
+/// choisi par son nom, elle continuait de tourner (en silence) sur l'ancien, qui restait « occupé » par le Mac.
+#[cfg(target_os = "macos")]
+impl Drop for Output {
+    fn drop(&mut self) {
+        let _ = self.stream.pause();
+    }
+}
+
+/// Ouvre la sortie : le périphérique nommé s'il existe, sinon celui par défaut du système.
+fn open_output(shared: Arc<Shared>, wanted: Option<&str>) -> Result<Output, AudioError> {
+    let host = cpal::default_host();
+    let named = wanted.and_then(|w| host.output_devices().ok().and_then(|mut it| it.find(|d| d.name().is_ok_and(|n| n == w))));
+    let dev = named
+        .or_else(|| host.default_output_device())
+        .ok_or_else(|| AudioError::Device("aucun périphérique de sortie".into()))?;
+    let name = dev.name().unwrap_or_else(|_| "périphérique inconnu".into());
+    let cfg = dev.default_output_config().map_err(|e| AudioError::Device(e.to_string()))?;
+    let rate = cfg.sample_rate().0;
+    let channels = cfg.channels() as usize;
+    let fmt = cfg.sample_format();
+    let config = cfg.config();
+
+    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(rate as usize * channels / 2); // ~500 ms
+    let ctl = Arc::new(OutCtl {
+        played: AtomicU64::new(0),
+        failed: AtomicBool::new(false),
+        shared,
+        flush_req: AtomicU64::new(0),
+        flush_ack: AtomicU64::new(0),
+        flush_upto: AtomicU64::new(0),
+    });
+
+    let stream = match fmt {
+        SampleFormat::F32 => build::<f32>(&dev, &config, consumer, ctl.clone()),
+        SampleFormat::I16 => build::<i16>(&dev, &config, consumer, ctl.clone()),
+        SampleFormat::U16 => build::<u16>(&dev, &config, consumer, ctl.clone()),
+        other => Err(AudioError::Device(format!("format d'échantillon non géré: {other:?}"))),
+    }?;
+    stream.play().map_err(|e| AudioError::Device(e.to_string()))?;
+    if let Ok(mut info) = ctl.shared.out_info.lock() {
+        *info = format!("{name} · {rate} Hz · {channels} canaux");
+    }
+    Ok(Output { stream, running: true, producer, pushed: 0, ctl, rate, channels, name })
+}
+
+/// macOS : CoreAudio prévient quand la liste des sorties ou la sortie par défaut change. Remplace l'inventaire de toutes
+/// les sorties toutes les 3 s pendant la lecture (plusieurs questions à CoreAudio par sortie, à chaque fois).
+#[cfg(target_os = "macos")]
+mod mac_devices {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    type Listener = unsafe extern "C" fn(object: u32, count: u32, addresses: *const Address, client: *mut c_void) -> i32;
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectAddPropertyListener(object: u32, address: *const Address, listener: Listener, client: *mut c_void) -> i32;
+    }
+
+    const fn code(s: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*s)
+    }
+    const SYSTEM_OBJECT: u32 = 1; // kAudioObjectSystemObject
+    const DEVICES: Address = Address { selector: code(b"dev#"), scope: code(b"glob"), element: 0 };
+    const DEFAULT_OUTPUT: Address = Address { selector: code(b"dOut"), scope: code(b"glob"), element: 0 };
+
+    /// Sorties peut-être changées depuis la dernière vérification (vrai au départ : une vérification au moins).
+    static CHANGED: AtomicBool = AtomicBool::new(true);
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn changed(_object: u32, _count: u32, _addresses: *const Address, _client: *mut c_void) -> i32 {
+        CHANGED.store(true, Ordering::Release);
+        0
+    }
+
+    /// Écoute installée (une fois) ? Sinon, l'appelant vérifie lui-même à intervalle régulier.
+    pub(crate) fn listening() -> bool {
+        if !TRIED.swap(true, Ordering::AcqRel) {
+            // SAFETY: fonction de rappel `extern "C"` statique, pointeur client nul.
+            let ok = unsafe {
+                AudioObjectAddPropertyListener(SYSTEM_OBJECT, &DEVICES, changed, std::ptr::null_mut()) == 0
+                    && AudioObjectAddPropertyListener(SYSTEM_OBJECT, &DEFAULT_OUTPUT, changed, std::ptr::null_mut()) == 0
+            };
+            LISTENING.store(ok, Ordering::Release);
+        }
+        LISTENING.load(Ordering::Acquire)
+    }
+
+    /// Vrai (une fois) si les sorties ont changé depuis le dernier appel.
+    pub(crate) fn take_changed() -> bool {
+        CHANGED.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Limiteur de crête : transparent tant que le son reste sous `CEIL` (échantillons inchangés). Au-dessus
+/// (amplification, égaliseur, fondu enchaîné, pics créés par le changement de fréquence), le gain baisse juste assez
+/// pour ne pas dépasser, puis remonte en ~0,15 s. Avant : un écrêteur doux déformait chaque pic au-delà de 0,8 dès que
+/// l'amplification ou l'égaliseur était actif (son saturé, écrasé), et sans eux les dépassements étaient écrêtés net par
+/// le système.
+struct Limiter {
+    /// Réduction en cours (0 : aucune, son inchangé). Gardée en réduction plutôt qu'en gain : elle décroît par
+    /// multiplication, sans rester bloquée juste sous 1 (précision des f32).
+    reduction: f32,
+    decay: f32,
+}
+
+impl Limiter {
+    const CEIL: f32 = 0.98;
+
+    fn new(rate: u32) -> Self {
+        Self { reduction: 0.0, decay: (-1.0 / (rate.max(1) as f32 * 0.15)).exp() }
+    }
+
+    /// Début d'une trame : la réduction s'efface doucement (exactement 0 une fois revenue : son inchangé).
+    #[inline]
+    fn frame(&mut self) {
+        if self.reduction > 0.0 {
+            self.reduction *= self.decay;
+            if self.reduction < 1e-4 {
+                self.reduction = 0.0;
+            }
+        }
+    }
+
+    #[inline]
+    fn apply(&mut self, y: f32) -> f32 {
+        let a = y.abs();
+        let mut gain = 1.0 - self.reduction;
+        if a * gain > Self::CEIL {
+            gain = Self::CEIL / a;
+            self.reduction = 1.0 - gain;
+        }
+        y * gain
+    }
+}
+
+/// Windows : passe le thread qui l'appelle en priorité maximale. `cpal` 0.15 essaie de le faire pour son thread audio,
+/// mais lui donne l'identifiant du thread au lieu d'un handle : l'appel échoue sans le dire et le son reste en priorité
+/// normale, avec un risque de coupures quand le PC est chargé.
+#[cfg(windows)]
+fn raise_audio_thread() {
+    use std::ffi::c_void;
+    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
+    }
+    // SAFETY: `GetCurrentThread` rend un pseudo-handle toujours valide pour le thread appelant.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+
+fn build<T>(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut cons: rtrb::Consumer<f32>,
+    ctl: Arc<OutCtl>,
+) -> Result<cpal::Stream, AudioError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let (rate, channels) = (config.sample_rate.0, config.channels as usize);
+    let mut eq = EqState::new(rate, channels);
+    // Fondu de 5 ms au passage pause / lecture : `gain` va de 0 (silence) à `ramp` (plein volume), d'une trame à
+    // l'autre et d'un bloc audio à l'autre (avec de petits tampons, un fondu calculé bloc par bloc était tronqué).
+    let ramp = (rate as usize / 200).max(1);
+    let mut limiter = Limiter::new(rate);
+    // Nouveau flux (autre périphérique, sortie rouverte) : le son monte en 5 ms au premier son. Avant, il partait à plein
+    // volume en plein milieu d'un titre (clic).
+    let mut gain: usize = 0;
+    let ctl_err = ctl.clone();
+    #[cfg(windows)]
+    let mut raised = false;
+    dev.build_output_stream(
+        config,
+        move |data: &mut [T], _| {
+            // Au premier passage seulement : c'est ici qu'on est sur le thread audio de `cpal`.
+            #[cfg(windows)]
+            if !raised {
+                raised = true;
+                raise_audio_thread();
+            }
+            // Vidage demandé (saut, autre titre, arrêt) : le son en cours descend d'abord à zéro en 5 ms, puis le tampon est
+            // vidé. Le nouveau son remonte ensuite en 5 ms. Avant, la coupure nette faisait un petit clic.
+            let req = ctl.flush_req.load(Ordering::Acquire);
+            let flushing = req != ctl.flush_ack.load(Ordering::Relaxed);
+            // Rien à faire descendre (tampon vide : départ d'un titre après une pause ou la fin de la file) : vidé tout de suite,
+            // sans attendre un tour de plus (jusqu'à 0,1 s sur iPhone écran verrouillé). Le nouveau son monte depuis zéro.
+            if flushing && (gain == 0 || cons.slots() < channels.max(1)) {
+                gain = 0;
+                // Seul l'ancien son est jeté (écrit avant la demande), compté comme joué : la position repart de
+                // `flush_upto`. Vidage en retard (sortie lente à démarrer, AirPods après une pause) : avant, il jetait aussi
+                // le début du nouveau son (jusqu'à 0,5 s), la position prenait de l'avance et la fin du titre était coupée.
+                let k = ctl.flush_upto.load(Ordering::Relaxed).saturating_sub(ctl.played.load(Ordering::Relaxed)).min(cons.slots() as u64) as usize;
+                if let Ok(c) = cons.read_chunk(k) {
+                    c.commit_all();
+                    ctl.played.fetch_add(k as u64, Ordering::Relaxed);
+                }
+                ctl.flush_ack.store(req, Ordering::Release);
+                data.fill(T::EQUILIBRIUM);
+                return;
+            }
+            let paused = ctl.shared.paused.load(Ordering::Relaxed);
+            // Pause ou vidage : le son descend vers zéro.
+            let fading = paused || flushing;
+            if paused && gain == 0 {
+                data.fill(T::EQUILIBRIUM);
+                return;
+            }
+            // Pause qui commence : le son descend à zéro en 5 ms, puis silence (le reste du tampon est gardé pour la reprise).
+            // Reprise : il remonte en 5 ms. Sans ce fondu, la coupure nette faisait parfois un petit clic.
+            let vol = f32::from_bits(ctl.shared.volume.load(Ordering::Relaxed)) * f32::from_bits(ctl.shared.boost.load(Ordering::Relaxed));
+            eq.set(std::array::from_fn(|i| ctl.shared.eq[i].load(Ordering::Relaxed)));
+            let mut n = 0u64;
+            let ch = channels.max(1);
+            // Trame entière (un échantillon par canal) ou rien : son en retard, la fin du tampon est du silence
+            // sans jamais décaler la gauche et la droite.
+            let mut starved = false;
+            for (i, s) in data.iter_mut().enumerate() {
+                if i % ch == 0 {
+                    limiter.frame();
+                    if fading {
+                        gain = gain.saturating_sub(1);
+                    }
+                    if !starved {
+                        starved = (fading && gain == 0) || cons.slots() < ch;
+                    }
+                    // Remontée seulement sur du vrai son : sinon, après une reprise ou un saut, elle s'écoulait pendant
+                    // l'attente du premier son, qui arrivait alors d'un coup (clic).
+                    if !fading && !starved && gain < ramp {
+                        gain += 1;
+                    }
+                }
+                match if starved { None } else { cons.pop().ok() } {
+                    Some(v) => {
+                        let mut y = eq.process(i % ch, v) * vol;
+                        if gain < ramp {
+                            y *= gain as f32 / ramp as f32;
+                        }
+                        *s = T::from_sample(limiter.apply(y));
+                        n += 1;
+                    }
+                    None => *s = T::EQUILIBRIUM,
+                }
+            }
+            // Trou de lecture (réseau lent, tampon vide) : le son revient en fondu, pas d'un coup à plein volume (clic).
+            if starved && !fading {
+                gain = 0;
+            }
+            // Vidage demandé et son descendu à zéro pendant ce tour : tampon vidé tout de suite, sans attendre le tour suivant
+            // (jusqu'à 0,1 s sur iPhone écran verrouillé).
+            if flushing && gain == 0 {
+                let done = ctl.played.load(Ordering::Relaxed) + n;
+                let k = ctl.flush_upto.load(Ordering::Relaxed).saturating_sub(done).min(cons.slots() as u64) as usize;
+                if let Ok(c) = cons.read_chunk(k) {
+                    c.commit_all();
+                    n += k as u64; // jetés : comptés comme joués (voir plus haut)
+                }
+                // Compteur à jour avant l'accusé : le moteur peut le lire dès qu'il voit l'accusé.
+                ctl.played.fetch_add(n, Ordering::Relaxed);
+                ctl.flush_ack.store(req, Ordering::Release);
+            } else {
+                ctl.played.fetch_add(n, Ordering::Relaxed);
+            }
+        },
+        move |e| {
+            eprintln!("erreur flux audio: {e}");
+            ctl_err.failed.store(true, Ordering::Release);
+        },
+        None,
+    )
+    .map_err(|e| AudioError::Device(e.to_string()))
+}
+
+// ------------------------------------------------------------------ décodage
+
+struct Track {
+    id: i64,
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track_id: u32,
+    src_ch: usize,
+    rs: Option<Resampler>,
+    /// Fréquence d'origine du fichier (pour recréer le rééchantillonneur si la sortie change).
+    src_rate: u32,
+    duration_ms: u64,
+    sbuf: Option<SampleBuffer<f32>>,
+    /// Échantillons décodés (au format de sortie) pas encore livrés au ring buffer.
+    pending: Vec<f32>,
+    /// Trames (au débit de sortie) déjà livrées : sert à savoir quand commencer le fondu.
+    delivered: u64,
+    out_rate: u32,
+    eof: bool,
+    /// Long MP3 à débit constant (épisode de podcast) : un saut va droit au bon octet (voir `Track::seek`).
+    direct_seek: bool,
+    /// Table de repères d'un FLAC (voir `FlacTable`).
+    table: Option<FlacTable>,
+}
+
+/// Repères d'un FLAC de Deezer (un toutes les 10 s environ) : l'endroit d'un saut se calcule. Avant, l'analyseur cherchait en
+/// coupant l'intervalle en deux ; dans un titre pas encore reçu, chaque essai à côté refaisait une requête (2 à 5 pour un
+/// saut). Les repères lui sont cachés : il lit tout droit à partir de l'endroit donné (voir `SkipId3::seek`).
+struct FlacTable {
+    /// (échantillon, octet après l'en-tête), du début à la fin du titre.
+    points: Vec<(u64, u64)>,
+    rate: u64,
+    /// Octet où l'analyseur reprend, partagé avec la source.
+    jump: Arc<AtomicU64>,
+}
+
+impl FlacTable {
+    /// Repères qui encadrent l'échantillon `ts`.
+    fn around(&self, ts: u64) -> [(u64, u64); 2] {
+        let i = self.points.partition_point(|p| p.0 <= ts).clamp(1, self.points.len() - 1);
+        [self.points[i - 1], self.points[i]]
+    }
+
+    fn seek(&self, format: &mut dyn FormatReader, track_id: u32, ts: u64) -> Result<SeekedTo, SymError> {
+        let mut around = self.around(ts);
+        // Endroit estimé ; arrivé trop loin, de nouveau avec ce qu'on vient d'apprendre, puis le repère d'avant, puis le début.
+        for attempt in 0..4 {
+            let at = match attempt {
+                0 | 1 => flac_guess(around, ts),
+                2 => around[0].1,
+                _ => 0,
+            };
+            self.jump.store(at, Ordering::Relaxed);
+            let seeked = format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts, track_id })?;
+            if seeked.actual_ts <= ts || at == 0 {
+                return Ok(seeked);
+            }
+            around[1] = (seeked.actual_ts, at);
+        }
+        unreachable!("le dernier essai part du début")
+    }
+}
+
+/// Endroit estimé de l'échantillon `ts` entre deux repères, un peu avant : arriver après obligerait à revenir en arrière.
+fn flac_guess([lo, hi]: [(u64, u64); 2], ts: u64) -> u64 {
+    let (bytes, samples) = (hi.1.saturating_sub(lo.1), hi.0.saturating_sub(lo.0).max(1));
+    let inside = (u128::from(bytes) * u128::from(ts.saturating_sub(lo.0).min(samples)) / u128::from(samples)) as u64;
+    lo.1 + inside.saturating_sub((bytes / 12).max(16 * 1024))
+}
+
+/// Saute l'étiquette ID3v2 en tête de flux. Les aperçus Deezer commencent par une étiquette vide
+/// (taille 0) que l'analyseur MP3 de symphonia rejette avec « out of bounds » ; les métadonnées
+/// viennent de toute façon de l'API, pas du fichier.
+struct SkipId3 {
+    inner: Box<dyn MediaSource>,
+    offset: u64,
+    /// Octets déjà lus mais à rejouer (flux non seekable sans étiquette).
+    prefix: Vec<u8>,
+    prefix_pos: usize,
+    /// FLAC avec repères : (taille de l'en-tête, octet du prochain saut après lui).
+    flac: Option<(u64, Arc<AtomicU64>)>,
+}
+
+impl SkipId3 {
+    fn new(mut inner: Box<dyn MediaSource>) -> io::Result<Self> {
+        let mut head = [0u8; 10];
+        let mut n = 0;
+        while n < head.len() {
+            let r = inner.read(&mut head[n..])?;
+            if r == 0 {
+                break;
+            }
+            n += r;
+        }
+        let is_tag = n == 10 && &head[..3] == b"ID3" && head[6..].iter().all(|b| b & 0x80 == 0);
+        let offset = if is_tag {
+            let size = head[6..].iter().fold(0u64, |acc, b| (acc << 7) | u64::from(*b));
+            10 + size + if head[5] & 0x10 != 0 { 10 } else { 0 }
+        } else {
+            0
+        };
+
+        let mut me = Self { inner, offset, prefix: Vec::new(), prefix_pos: 0, flac: None };
+        if me.inner.is_seekable() {
+            me.inner.seek(SeekFrom::Start(offset))?;
+        } else if is_tag {
+            io::copy(&mut (&mut me.inner).take(offset.saturating_sub(n as u64)), &mut io::sink())?;
+        } else {
+            me.prefix = head[..n].to_vec();
+        }
+        Ok(me)
+    }
+}
+
+/// Durée à partir de laquelle un MP3 saute droit au bon octet : en dessous (chansons), lire depuis le début coûte peu.
+const DIRECT_SEEK_MS: u64 = 10 * 60_000;
+
+impl SkipId3 {
+    /// Pas d'en-tête de débit variable (« Xing », « VBRI ») dans la première trame. Le flux revient à son début.
+    fn constant_bitrate(&mut self) -> io::Result<bool> {
+        if !self.is_seekable() {
+            return Ok(false);
+        }
+        let mut head = Vec::new();
+        (&mut self.inner).take(256).read_to_end(&mut head)?;
+        self.inner.seek(SeekFrom::Start(self.offset))?;
+        Ok(!head.windows(4).any(|w| w == b"Xing" || w == b"VBRI"))
+    }
+
+    /// Repères d'un FLAC, s'il en a. L'en-tête déjà lu est rejoué sans eux ; pas de repères : le flux revient à son début.
+    fn flac_table(&mut self) -> io::Result<Option<FlacTable>> {
+        if !self.is_seekable() {
+            return Ok(None);
+        }
+        let Some((head, points, rate)) = read_flac_head(self.inner.as_mut())? else {
+            self.inner.seek(SeekFrom::Start(self.offset))?;
+            return Ok(None);
+        };
+        let first = head.len() as u64;
+        self.inner.seek(SeekFrom::Start(self.offset + first))?;
+        let jump = Arc::new(AtomicU64::new(0));
+        self.flac = Some((first, jump.clone()));
+        self.prefix = head;
+        Ok(Some(FlacTable { points, rate, jump }))
+    }
+}
+
+/// En-tête d'un FLAC, sa table de repères remplacée par du remplissage, les repères et la fréquence. `None` : autre format,
+/// pas de repères, ou en-tête inhabituel (grosse image…) : lu comme avant.
+fn read_flac_head(src: &mut dyn MediaSource) -> io::Result<Option<(Vec<u8>, Vec<(u64, u64)>, u64)>> {
+    const MAX: u64 = 64 * 1024;
+    let Some(total) = src.byte_len() else { return Ok(None) };
+    let mut head = Vec::new();
+    let mut add = |head: &mut Vec<u8>, n: u64| -> io::Result<bool> {
+        Ok(n + head.len() as u64 <= MAX && (&mut *src).take(n).read_to_end(head)? as u64 == n)
+    };
+    if !add(&mut head, 4)? || head != b"fLaC" {
+        return Ok(None);
+    }
+    let (mut points, mut rate, mut samples) = (vec![(0, 0)], 0, 0);
+    loop {
+        let at = head.len();
+        if !add(&mut head, 4)? {
+            return Ok(None);
+        }
+        let (kind, last) = (head[at] & 0x7f, head[at] & 0x80 != 0);
+        let len = u32::from_be_bytes([0, head[at + 1], head[at + 2], head[at + 3]]);
+        if !add(&mut head, u64::from(len))? {
+            return Ok(None);
+        }
+        let body = &head[at + 4..];
+        let be = |b: &[u8]| b.iter().fold(0u64, |v, x| v << 8 | u64::from(*x));
+        if kind == 0 && body.len() >= 18 {
+            let v = be(&body[10..18]);
+            (rate, samples) = (v >> 44, v & 0xf_ffff_ffff);
+        } else if kind == 3 {
+            for p in body.chunks_exact(18) {
+                let (ts, off) = (be(&p[..8]), be(&p[8..16]));
+                // Repères dans l'ordre seulement (les places vides sont à la fin, avec un numéro énorme).
+                let prev = points[points.len() - 1];
+                if ts > prev.0 && off > prev.1 && ts != u64::MAX {
+                    points.push((ts, off));
+                }
+            }
+            head[at] = head[at] & 0x80 | 1;
+        }
+        if last {
+            break;
+        }
+    }
+    let (first, end) = (head.len() as u64, points[points.len() - 1]);
+    // Le son commence bien juste après l'en-tête, et les repères tiennent dans le titre.
+    let mut sync = Vec::new();
+    (&mut *src).take(2).read_to_end(&mut sync)?;
+    let framed = sync.len() == 2 && sync[0] == 0xff && sync[1] & 0xfe == 0xf8;
+    if !framed || rate == 0 || points.len() < 2 || samples <= end.0 || total.saturating_sub(first) <= end.1 {
+        return Ok(None);
+    }
+    points.push((samples, total - first));
+    Ok(Some((head, points, rate)))
+}
+
+impl Read for SkipId3 {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.prefix_pos < self.prefix.len() {
+            let n = buf.len().min(self.prefix.len() - self.prefix_pos);
+            buf[..n].copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + n]);
+            self.prefix_pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for SkipId3 {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let abs = match to {
+            // FLAC avec repères : l'analyseur croit revenir au premier son, il reprend à l'endroit calculé.
+            SeekFrom::Start(n) if self.flac.is_some() => {
+                let (first, jump) = self.flac.as_ref().expect("flac");
+                self.inner.seek(SeekFrom::Start(self.offset + first + jump.load(Ordering::Relaxed)))?;
+                // Un octet neutre avant le son : arrivé pile sur une trame, l'analyseur gardait l'état d'avant le saut et le
+                // son qui suit était abîmé.
+                (self.prefix, self.prefix_pos) = (vec![0], 0);
+                return Ok(n);
+            }
+            SeekFrom::Start(n) => self.inner.seek(SeekFrom::Start(n + self.offset))?,
+            other => self.inner.seek(other)?,
+        };
+        Ok(abs.saturating_sub(self.offset))
+    }
+}
+
+impl MediaSource for SkipId3 {
+    fn is_seekable(&self) -> bool {
+        (self.prefix.is_empty() || self.flac.is_some()) && self.inner.is_seekable()
+    }
+    fn byte_len(&self) -> Option<u64> {
+        // FLAC avec repères : fenêtre de recherche trop petite pour être coupée en deux par l'analyseur.
+        if let Some((first, _)) = &self.flac {
+            return Some(first + 8 * 1024);
+        }
+        self.inner.byte_len().map(|l| l.saturating_sub(self.offset))
+    }
+}
+
+struct Pending {
+    id: i64,
+    src: Box<dyn MediaSource>,
+    ext: Option<String>,
+}
+
+fn open_track(p: Pending, out_rate: u32, out_ch: usize) -> Result<Track, AudioError> {
+    let mut hint = Hint::new();
+    if let Some(e) = &p.ext {
+        hint.with_extension(e);
+    }
+    let mut src = SkipId3::new(p.src).map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let constant = src.constant_bitrate().map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let table = src.flac_table().map_err(|e| AudioError::Decode(format!("lecture du flux: {e}")))?;
+    let mss = MediaSourceStream::new(Box::new(src), Default::default());
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions { enable_gapless: true, ..Default::default() },
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| AudioError::Decode(format!("format non reconnu: {e}")))?;
+    let format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| AudioError::Decode("aucune piste audio".into()))?;
+    let params = track.codec_params.clone();
+    let track_id = track.id;
+    let decoder = symphonia::default::get_codecs()
+        .make(&params, &DecoderOptions::default())
+        .map_err(|e| AudioError::Decode(format!("codec: {e}")))?;
+
+    let src_rate = params.sample_rate.unwrap_or(44_100);
+    let src_ch = params.channels.map(|c| c.count()).unwrap_or(2).max(1);
+    let duration_ms = match (params.n_frames, params.time_base) {
+        (Some(n), Some(tb)) => {
+            let t = tb.calc_time(n);
+            t.seconds * 1000 + (t.frac * 1000.0) as u64
+        }
+        (Some(n), None) => n * 1000 / src_rate as u64,
+        _ => 0,
+    };
+    let rs = if src_rate != out_rate {
+        Some(Resampler::new(src_rate, out_rate, out_ch).map_err(AudioError::Decode)?)
+    } else {
+        None
+    };
+    let direct_seek = constant && params.codec == CODEC_TYPE_MP3 && duration_ms >= DIRECT_SEEK_MS;
+    Ok(Track { id: p.id, direct_seek, table, format, decoder, track_id, src_ch, rs, src_rate, duration_ms, sbuf: None, pending: Vec::new(), delivered: 0, out_rate, eof: false })
+}
+
+/// Remappe des échantillons entrelacés `src_ch` -> `dst_ch` (mono<->stéréo, sinon troncature/zéros).
+fn remap(input: &[f32], src: usize, dst: usize, out: &mut Vec<f32>) {
+    if src == dst {
+        out.extend_from_slice(input);
+        return;
+    }
+    for frame in input.chunks_exact(src) {
+        for c in 0..dst {
+            let v = if src == 1 {
+                frame[0]
+            } else if dst == 1 {
+                frame.iter().sum::<f32>() / src as f32
+            } else if c < src {
+                frame[c]
+            } else {
+                0.0
+            };
+            out.push(v);
+        }
+    }
+}
+
+enum Step {
+    Samples,
+    Eof,
+}
+
+impl Track {
+    /// Décode un paquet et ajoute les échantillons (au format de sortie) à `out`.
+    fn step(&mut self, out_ch: usize, out: &mut Vec<f32>) -> Result<Step, AudioError> {
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(Step::Eof)
+                }
+                Err(SymError::ResetRequired) => return Ok(Step::Eof),
+                Err(e) => return Err(AudioError::Decode(e.to_string())),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(d) => d,
+                Err(SymError::DecodeError(_)) => continue, // paquet corrompu : on saute
+                Err(SymError::IoError(_)) => return Ok(Step::Eof),
+                Err(e) => return Err(AudioError::Decode(e.to_string())),
+            };
+            let spec = *decoded.spec();
+            let cap = decoded.capacity() as u64;
+            if self.sbuf.as_ref().map_or(true, |b| (b.capacity() as u64) < cap * spec.channels.count() as u64) {
+                self.sbuf = Some(SampleBuffer::<f32>::new(cap, spec));
+            }
+            let sbuf = self.sbuf.as_mut().expect("sbuf initialisé");
+            sbuf.copy_interleaved_ref(decoded);
+
+            let mut mapped = Vec::with_capacity(sbuf.samples().len() * out_ch / self.src_ch.max(1) + 8);
+            remap(sbuf.samples(), self.src_ch, out_ch, &mut mapped);
+            match &mut self.rs {
+                Some(rs) => rs.process(&mapped, out),
+                None => out.extend_from_slice(&mapped),
+            }
+            return Ok(Step::Samples);
+        }
+    }
+
+    /// Décode jusqu'à disposer d'au moins `min` échantillons en attente (ou jusqu'à la fin du fichier).
+    fn fill(&mut self, ch: usize, min: usize) -> Result<(), AudioError> {
+        while self.pending.len() < min && !self.eof {
+            let mut buf = Vec::new();
+            match self.step(ch, &mut buf)? {
+                Step::Samples => {
+                    self.pending.extend_from_slice(&buf);
+                }
+                Step::Eof => {
+                    if let Some(rs) = &mut self.rs {
+                        rs.flush(&mut self.pending);
+                    }
+                    self.eof = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// La sortie a changé (autre périphérique, autre fréquence ou nombre de canaux) : on recrée le rééchantillonneur.
+    /// À appeler avant un `seek`, qui vide les échantillons en attente.
+    fn reconfigure(&mut self, out_rate: u32, out_ch: usize) -> Result<(), AudioError> {
+        self.rs = if self.src_rate != out_rate {
+            Some(Resampler::new(self.src_rate, out_rate, out_ch).map_err(AudioError::Decode)?)
+        } else {
+            None
+        };
+        self.delivered = self.delivered * u64::from(out_rate) / u64::from(self.out_rate.max(1));
+        self.out_rate = out_rate;
+        self.pending.clear();
+        Ok(())
+    }
+
+    /// Seek précis ; renvoie la position réelle atteinte en ms.
+    fn seek(&mut self, ms: u64) -> Result<u64, AudioError> {
+        let to = SeekTo::Time {
+            time: Time::new(ms / 1000, (ms % 1000) as f64 / 1000.0),
+            track_id: Some(self.track_id),
+        };
+        // Mode exact : le MP3 est relu trame par trame depuis le début, donc téléchargé en entier jusque-là. Reprendre un
+        // épisode à 45 min attendait 43 Mo. Débit constant : l'octet visé se calcule (écart mesuré sur une trentaine : moins
+        // de 0,5 s). Retour au début : exact, il ne coûte rien.
+        let mode = if self.direct_seek && ms > 0 { SeekMode::Coarse } else { SeekMode::Accurate };
+        let seeked = match &self.table {
+            Some(table) => table.seek(self.format.as_mut(), self.track_id, ms * table.rate / 1000),
+            None => self.format.seek(mode, to),
+        }
+        .map_err(|e| AudioError::Decode(format!("seek: {e}")))?;
+        self.decoder.reset();
+        if let Some(rs) = &mut self.rs {
+            rs.reset();
+        }
+        self.pending.clear();
+        self.eof = false;
+        let tb = self
+            .format
+            .tracks()
+            .iter()
+            .find(|t| t.id == self.track_id)
+            .and_then(|t| t.codec_params.time_base);
+        let actual = match tb {
+            Some(tb) => {
+                let t = tb.calc_time(seeked.actual_ts);
+                t.seconds * 1000 + (t.frac * 1000.0) as u64
+            }
+            None => ms,
+        };
+        self.delivered = actual * u64::from(self.out_rate) / 1000;
+        Ok(actual)
+    }
+}
+
+// -------------------------------------------------------------------- worker
+
+/// Mélange deux blocs entrelacés avec une courbe à puissance constante (cos / sin) :
+/// le volume perçu reste stable pendant tout le fondu.
+/// Au milieu du fondu, deux titres forts s'additionnent (jusqu'à ×1,41) : le limiteur de la sortie évite l'écrêtage
+/// (il ne touche à rien sous son plafond, donc les passages normaux restent intacts).
+fn mix_equal_power(a: &[f32], b: &[f32], ch: usize, start_frame: u64, total_frames: u64) -> Vec<f32> {
+    let total = total_frames.max(1) as f32;
+    let mut out = Vec::with_capacity(a.len());
+    for (i, (fa, fb)) in a.chunks_exact(ch).zip(b.chunks_exact(ch)).enumerate() {
+        let t = ((start_frame + i as u64) as f32 / total).clamp(0.0, 1.0);
+        let (gain_in, gain_out) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+        for c in 0..ch {
+            out.push(fa[c] * gain_out + fb[c] * gain_in); // dépassements : limiteur de la sortie
+        }
+    }
+    out
+}
+
+struct Segment {
+    /// Numéro de lecture : permet d'annoncer chaque passage même quand le même titre se répète.
+    seq: u64,
+    id: i64,
+    start_sample: u64, // index (depuis le dernier flush) du premier échantillon de ce segment
+    start_ms: u64,
+    duration_ms: u64,
+}
+
+struct Worker {
+    rx: mpsc::Receiver<Cmd>,
+    events: UnboundedSender<EngineEvent>,
+    shared: Arc<Shared>,
+    out: Option<Output>,
+    cur: Option<Track>,
+    next: Option<Pending>,
+    /// Piste entrante pendant un fondu enchaîné (mélangée avec `cur`).
+    incoming: Option<Track>,
+    fade_pos: u64,
+    fade_total: u64,
+    segments: VecDeque<Segment>,
+    written: u64,
+    played_base: u64,
+    leftover: Vec<f32>,
+    leftover_off: usize,
+    announced: Option<u64>,
+    next_seq: u64,
+    /// Périphérique demandé par l'utilisateur (`None` = celui du système).
+    device: Option<String>,
+    /// Position (ms) du titre en cours au moment où la sortie a disparu : on y reprend à la reprise de la lecture.
+    lost_pos: Option<u64>,
+    last_default_check: Instant,
+    /// Windows : sortie par défaut signalée changée, vérifiée à cet instant (le temps que la nouvelle soit prête).
+    #[cfg(not(target_os = "macos"))]
+    default_due: Option<Instant>,
+    /// macOS : sorties à revoir à cet instant. Un changement signalé par CoreAudio est laissé se terminer : la liste des
+    /// sorties et la sortie par défaut ne changent pas exactement au même moment.
+    #[cfg(target_os = "macos")]
+    device_check_due: Option<Instant>,
+    /// macOS : sorties vues au dernier contrôle (voir `check_mac_devices`) : une sortie absente de cette liste vient
+    /// d'apparaître (casque branché).
+    #[cfg(target_os = "macos")]
+    mac_outputs: Vec<String>,
+    /// Plus rien à jouer (file terminée, titre impossible à charger) : la sortie s'arrête à cet instant, pas tout de
+    /// suite. Le lecteur relance souvent un titre juste après (coupure réseau, titre suivant pas encore prêt) ; sur
+    /// iPhone verrouillé, une sortie arrêtée laisserait iOS endormir l'app avant, et la musique ne reprendrait pas.
+    idle_stop_at: Option<Instant>,
+    /// En pause : arrêt de la sortie prévu à cet instant (voir `PAUSE_KEEP`).
+    pause_stop_at: Option<Instant>,
+}
+
+impl Worker {
+    fn new(rx: mpsc::Receiver<Cmd>, events: UnboundedSender<EngineEvent>, shared: Arc<Shared>) -> Self {
+        Self {
+            rx, events, shared, out: None, cur: None, next: None, incoming: None, fade_pos: 0, fade_total: 1,
+            segments: VecDeque::new(), written: 0, played_base: 0,
+            leftover: Vec::new(), leftover_off: 0, announced: None, next_seq: 0,
+            device: None, lost_pos: None, last_default_check: Instant::now(), idle_stop_at: None, pause_stop_at: None,
+            #[cfg(not(target_os = "macos"))]
+            default_due: None,
+            #[cfg(target_os = "macos")]
+            device_check_due: None,
+            #[cfg(target_os = "macos")]
+            mac_outputs: Vec::new(),
+        }
+    }
+
+    fn err(&self, id: i64, msg: String) {
+        let _ = self.events.send(EngineEvent::Error { id, msg });
+    }
+
+    fn run(mut self) {
+        loop {
+            self.watch_output();
+            let draining = !self.segments.is_empty() || self.leftover_off < self.leftover.len();
+            // Combien de temps dormir (un message réveille immédiatement) :
+            //  - en pause, ou rien à jouer       : jusqu'au prochain message (aucun réveil : rien ne peut changer seul) ;
+            //  - fin de piste qui se termine     : 30 ms ;
+            //  - lecture, tampon plein           : 100 ms ;
+            //  - lecture, il reste à décoder     : on enchaîne sans attendre.
+            let paused = self.shared.paused.load(Ordering::Relaxed);
+            // Rien à jouer, arrêt de la sortie prévu : on attend jusque-là (un message, comme un nouveau titre, passe avant).
+            if let (false, false, Some(at)) = (paused, self.cur.is_some() || draining, self.idle_stop_at) {
+                match self.rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Ok(c) => self.handle(c),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        self.idle_stop_at = None;
+                        self.run_stream(false);
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                continue;
+            }
+            if paused || (self.cur.is_none() && !draining) {
+                // En pause, sortie gardée en marche : elle s'arrête à l'échéance si rien n'arrive d'ici là.
+                let received = match self.pause_stop_at.filter(|_| paused) {
+                    Some(at) => match self.rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            self.pause_stop_at = None;
+                            self.run_stream(false);
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+                        Ok(c) => Ok(c),
+                    },
+                    None => self.rx.recv(),
+                };
+                match received {
+                    Ok(c) => {
+                        // macOS : sortie disparue pendant la pause (AirPods rangés) : constatée avant la commande. Avant,
+                        // une reprise relançait un instant le son ailleurs, puis pause et « sortie perdue ».
+                        #[cfg(target_os = "macos")]
+                        if self.device.is_none() && self.out.is_some() {
+                            let changed = !mac_devices::listening() || mac_devices::take_changed() || self.device_check_due.is_some();
+                            if changed {
+                                self.check_mac_devices();
+                            }
+                        }
+                        // Périphérique retiré pendant la pause : oublié avant la commande, pour qu'une reprise
+                        // rouvre la sortie disponible (sinon elle repartait sur le flux mort, puis se remettait en pause).
+                        self.forget_failed_output();
+                        self.handle(c);
+                    }
+                    Err(_) => return,
+                }
+                continue;
+            }
+            let wait = if self.cur.is_none() {
+                Duration::from_millis(30)
+            } else {
+                Duration::from_millis(0)
+            };
+            let cmd = if wait.is_zero() {
+                self.rx.try_recv().ok()
+            } else {
+                match self.rx.recv_timeout(wait) {
+                    Ok(c) => Some(c),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            };
+            if let Some(c) = cmd {
+                self.handle(c);
+                continue;
+            }
+            let pushed = if paused { false } else { self.pump() };
+            self.update_position();
+            if self.cur.is_some() && !paused && !pushed {
+                // Tampon plein (une demi-seconde de son) : inutile de tourner à vide. Un réveil toutes les 250 ms (avant :
+                // 100 ms, et encore avant 66 par seconde), comme sur iPhone : 4 réveils par seconde au lieu de 10, un peu
+                // de batterie en moins sur portable. Il reste toujours au moins 0,25 s de son d'avance.
+                match self.rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(c) => self.handle(c),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        }
+    }
+
+    /// Surveille la sortie : périphérique retiré (erreur du flux) ou périphérique par défaut du système qui a changé.
+    fn watch_output(&mut self) {
+        let busy = self.cur.is_some() || !self.segments.is_empty();
+        if self.forget_failed_output() {
+            // Casque débranché, périphérique désactivé… : pause, on reprendra sur la sortie disponible. Rien ne jouait
+            // (file terminée, sortie gardée 30 s) : rien à mettre en pause ni à signaler.
+            // En pause : rien à signaler, le son était déjà arrêté. Avant, « sortie perdue » pouvait s'afficher bien après
+            // avoir rangé ses AirPods (sortie gardée en marche après une pause, voir `PAUSE_KEEP`).
+            if busy && !self.shared.paused.load(Ordering::Relaxed) {
+                self.set_paused(true);
+                let _ = self.events.send(EngineEvent::DeviceLost);
+            }
+            return;
+        }
+        if self.out.is_none() {
+            return;
+        }
+        // Périphérique « par défaut » : si le système en change (nouveau casque branché), la lecture le suit. Sur macOS,
+        // la sortie par défaut de CoreAudio le suit déjà toute seule : la rouvrir coupait le son pour rien.
+        // macOS : les sorties ne sont passées en revue que quand macOS signale un changement (voir `mac_devices`), un
+        // instant après ; sans écoute possible, toutes les 3 s comme avant.
+        #[cfg(target_os = "macos")]
+        if self.device.is_none() && !self.shared.paused.load(Ordering::Relaxed) {
+            let due = if mac_devices::listening() {
+                if mac_devices::take_changed() {
+                    // Sortie entendue disparue (AirPods rangés) : pause tout de suite. Avant, la vérification n'avait
+                    // lieu que 800 ms plus tard et la musique sortait près d'une seconde sur les haut-parleurs du Mac.
+                    self.check_mac_removed();
+                    self.device_check_due = Some(Instant::now() + Duration::from_millis(800));
+                }
+                self.device_check_due.is_some_and(|at| Instant::now() >= at)
+            } else {
+                self.last_default_check.elapsed() >= Duration::from_secs(3)
+            };
+            if due {
+                self.check_mac_devices();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(o) = &self.out else { return };
+            // Périphérique « par défaut » : si le système en change (nouveau casque branché), la lecture le suit. Windows prévient
+            // l'app (`default_changed`) : vérifié 0,6 s après, le temps que la nouvelle sortie soit prête. Avant, une
+            // vérification toutes les 3 s (2 ms chacune sur ce fil) : un casque branché n'était suivi qu'après 3 s au plus.
+            // Sans notification possible : comme avant.
+            let due = if self.shared.default_watched.load(Ordering::Relaxed) {
+                // Compté depuis le signal, pas depuis le moment où le moteur le voit : en pause, il ne le voit qu'à la reprise.
+                // Avant, la musique repartait alors 0,6 s sur l'ancienne sortie (haut-parleurs) avant de passer au casque branché
+                // pendant la pause.
+                if let Some(at) = self.shared.default_changed.lock().ok().and_then(|mut g| g.take()) {
+                    self.default_due = Some(at + Duration::from_millis(600));
+                }
+                self.default_due.is_some_and(|at| Instant::now() >= at)
+            } else {
+                self.last_default_check.elapsed() >= Duration::from_secs(3)
+            };
+            if self.device.is_none() && !self.shared.paused.load(Ordering::Relaxed) && due {
+                self.default_due = None;
+                self.last_default_check = Instant::now();
+                let current = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+                if let Some(name) = current {
+                    if name != o.name {
+                        let pos = self.shared.position_ms.load(Ordering::Relaxed);
+                        self.rebuild_or_pause(pos);
+                    }
+                }
+            }
+        }
+    }
+
+    /// macOS : la sortie entendue a-t-elle disparu ? Si oui, marquée en erreur (la boucle suivante met en pause).
+    #[cfg(target_os = "macos")]
+    fn check_mac_removed(&mut self) {
+        let names: Vec<String> = cpal::default_host().output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let Some(o) = self.out.as_ref() else { return };
+        // Une sortie vient d'apparaître en même temps (casque branché) : la décision attend `check_mac_devices`, quand la
+        // sortie par défaut a fini de changer (voir plus bas).
+        let appeared = !self.mac_outputs.is_empty() && names.iter().any(|n| !self.mac_outputs.contains(n));
+        if !names.is_empty() && !names.iter().any(|n| *n == o.name) && !appeared {
+            o.ctl.failed.store(true, Ordering::Release);
+        }
+    }
+
+    /// macOS : la sortie entendue a-t-elle disparu (AirPods rangés, casque débranché) ? CoreAudio passe alors seul sur
+    /// une autre, sans erreur, et la musique continuait tout haut : c'est traité comme une sortie perdue (pause). Sinon,
+    /// si le son a suivi une autre sortie par défaut (AirPods mis, choix dans le Centre de contrôle), c'est elle qu'on
+    /// entend désormais. Avant, le nom gardé était celui de l'ouverture : AirPods rangés après avoir été mis en cours de
+    /// lecture, pas de pause ; et une pause pour rien quand une ancienne sortie disparaissait.
+    #[cfg(target_os = "macos")]
+    fn check_mac_devices(&mut self) {
+        self.device_check_due = None;
+        self.last_default_check = Instant::now();
+        let host = cpal::default_host();
+        let names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let default = host.default_output_device().and_then(|d| d.name().ok());
+        let Some(o) = self.out.as_mut() else { return };
+        if names.is_empty() {
+            return; // liste illisible : rien de sûr
+        }
+        // Sortie entendue disparue au moment où une sortie toute nouvelle devient celle par défaut : casque branché sur un
+        // Mac à puce Apple (les haut-parleurs disparaissent de la liste). Le son la suit : on la suit aussi. Avant, brancher
+        // un casque mettait la musique en pause. Retour sur une sortie déjà là (AirPods rangés) : pause, comme avant.
+        let plugged = default.clone().filter(|d| !self.mac_outputs.is_empty() && !self.mac_outputs.contains(d) && names.contains(d));
+        if !names.iter().any(|n| *n == o.name) && plugged.is_none() {
+            o.ctl.failed.store(true, Ordering::Release); // la boucle suivante met en pause (voir `forget_failed_output`)
+        } else if let Some(default) = default.filter(|d| *d != o.name) {
+            if let Ok(mut info) = self.shared.out_info.lock() {
+                *info = info.replacen(o.name.as_str(), &default, 1);
+            }
+            o.name = default;
+        }
+        self.mac_outputs = names;
+    }
+
+    /// Sortie en erreur (périphérique retiré) : oubliée, la position est gardée pour la reprise. `true` si c'était le cas.
+    fn forget_failed_output(&mut self) -> bool {
+        if !self.out.as_ref().is_some_and(|o| o.ctl.failed.load(Ordering::Acquire)) {
+            return false;
+        }
+        let pos = self.shared.position_ms.load(Ordering::Relaxed);
+        let resume = self.audible_resume(pos);
+        self.lost_pos = resume;
+        // Fin du dernier titre en train de jouer (plus rien à décoder) : il n'y a plus rien à reprendre. Une reprise
+        // relance alors le titre affiché (voir `Resume` dans dz-core) au lieu de ne rien jouer.
+        if self.cur.is_none() {
+            self.shared.idle.store(true, Ordering::Relaxed);
+        }
+        self.out = None;
+        self.incoming = None;
+        self.segments.clear();
+        self.leftover.clear();
+        self.leftover_off = 0;
+        self.written = 0;
+        if let Ok(mut info) = self.shared.out_info.lock() {
+            info.clear();
+        }
+        true
+    }
+
+    /// Avant de jeter la sortie : le titre réellement entendu devient `cur`, et la position à laquelle le reprendre est
+    /// renvoyée. Pendant un fondu enchaîné, on entend déjà le titre entrant (la position partagée est la sienne) : il
+    /// était jeté et le titre sortant reprenait à sa position. À la fin d'un enchaînement, `cur` est déjà le titre
+    /// suivant alors qu'on entend encore la fin du précédent : il repart du début, annoncé normalement.
+    fn audible_resume(&mut self, pos: u64) -> Option<u64> {
+        let front = self.segments.front().map(|s| s.id);
+        if let (Some(f), Some(inc)) = (front, self.incoming.as_ref()) {
+            if inc.id == f {
+                self.cur = self.incoming.take();
+                return Some(pos);
+            }
+        }
+        match (&self.cur, front) {
+            (Some(c), Some(f)) if c.id != f => {
+                self.announced = None;
+                Some(0)
+            }
+            (Some(_), _) => Some(pos),
+            (None, _) => None,
+        }
+    }
+
+    /// Sortie impossible à (ré)ouvrir pendant un titre (nouveau périphérique pas encore prêt) : comme une sortie perdue,
+    /// pause, et la reprise rouvre la sortie disponible à cette position. Avant, la lecture restait « en cours » sans son,
+    /// sans nouvel essai.
+    fn rebuild_or_pause(&mut self, pos: u64) {
+        if !self.rebuild_output(Some(pos)) && self.out.is_none() && self.cur.is_some() {
+            self.lost_pos = Some(pos);
+            self.set_paused(true);
+            let _ = self.events.send(EngineEvent::DeviceLost);
+        }
+    }
+
+    /// Rouvre la sortie (autre périphérique, autre fréquence possible) et reprend le titre en cours à `resume_ms`.
+    fn rebuild_output(&mut self, resume_ms: Option<u64>) -> bool {
+        let resume_ms = match resume_ms {
+            Some(p) => self.audible_resume(p),
+            None => None,
+        };
+        // Fin du dernier titre en train de jouer (plus rien à décoder) : voir plus bas.
+        let tail = if self.cur.is_none() { self.segments.front().map(|s| s.id) } else { None };
+        self.out = None;
+        self.incoming = None;
+        self.leftover.clear();
+        self.leftover_off = 0;
+        self.written = 0;
+        self.segments.clear();
+        self.shared.fade_tail_ms.store(0, Ordering::Relaxed); // fondu abandonné
+        if !self.ensure_output() {
+            return false;
+        }
+        let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.channels)) else { return false };
+        self.flush();
+        let Some(track) = self.cur.as_mut() else {
+            if let Some(id) = tail {
+                if let Some(p) = self.next.take() {
+                    // Le suivant était prêt : il démarre sur la nouvelle sortie.
+                    self.handle(Cmd::Load { id: p.id, src: p.src, ext: p.ext });
+                } else {
+                    // Le reste du titre est perdu avec l'ancienne sortie : fin du titre, comme s'il avait fini de jouer.
+                    // Avant, rien n'était signalé et la lecture restait bloquée (ni titre suivant, ni reprise possible).
+                    self.announced = None;
+                    self.shared.playing.store(false, Ordering::Relaxed);
+                    self.shared.idle.store(true, Ordering::Relaxed);
+                    self.idle_stop_at = Some(Instant::now() + IDLE_STOP);
+                    let _ = self.events.send(EngineEvent::Finished { id });
+                }
+            }
+            return true;
+        };
+        let result = track.reconfigure(rate, ch).and_then(|_| track.seek(resume_ms.unwrap_or(0)));
+        match result {
+            Ok(actual) => {
+                let (id, dur) = (track.id, track.duration_ms);
+                // Même numéro de lecture : le titre n'est pas annoncé une seconde fois.
+                let seq = self.announced.unwrap_or_else(|| {
+                    let s = self.next_seq;
+                    self.next_seq += 1;
+                    s
+                });
+                self.segments.push_back(Segment { seq, id, start_sample: 0, start_ms: actual, duration_ms: dur });
+                true
+            }
+            Err(e) => {
+                let id = track.id;
+                self.cur = None;
+                self.err(id, e.to_string());
+                false
+            }
+        }
+    }
+
+    fn ensure_output(&mut self) -> bool {
+        if self.out.is_none() {
+            match open_output(self.shared.clone(), self.device.as_deref()) {
+                Ok(o) => {
+                    self.out = Some(o);
+                    // Sortie rouverte pendant une pause : elle reste arrêtée jusqu'à la reprise.
+                    if self.shared.paused.load(Ordering::Relaxed) {
+                        self.run_stream(false);
+                    }
+                }
+                Err(e) => {
+                    self.err(0, e.to_string());
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Vide le ring buffer et remet les compteurs à zéro.
+    fn flush(&mut self) {
+        self.leftover.clear();
+        self.leftover_off = 0;
+        self.written = 0;
+        self.segments.clear();
+        self.shared.fade_tail_ms.store(0, Ordering::Relaxed); // fondu abandonné
+        // Le vidage est fait par le callback audio : flux arrêté (pause), on le relance le temps du vidage
+        // (il ne produit que du silence tant que la pause est active), puis on l'arrête de nouveau.
+        let stopped = self.out.as_ref().is_some_and(|o| !o.running);
+        if stopped {
+            self.run_stream(true);
+        }
+        let Some(o) = &self.out else { return };
+        // Tout ce qui est déjà écrit est à jeter (fait par le callback, au besoin en retard : voir `OutCtl::flush_upto`).
+        o.ctl.flush_upto.store(o.pushed, Ordering::Relaxed);
+        let req = o.ctl.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
+        let start = Instant::now();
+        while o.ctl.flush_ack.load(Ordering::Acquire) != req && start.elapsed() < Duration::from_millis(300) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.played_base = o.pushed; // la position repart d'ici, que le vidage soit déjà fait ou pas
+        if stopped {
+            self.run_stream(false);
+        }
+    }
+
+    fn set_paused(&mut self, p: bool) {
+        self.shared.paused.store(p, Ordering::Relaxed);
+        let something = self.cur.is_some() || !self.segments.is_empty();
+        self.shared.playing.store(!p && something, Ordering::Relaxed);
+        if !p && something {
+            self.idle_stop_at = None;
+        }
+        let running = self.out.as_ref().is_some_and(|o| o.running);
+        if p && something && running {
+            // Pause : la sortie continue sur du silence (le son descend d'abord en fondu, voir le callback), puis
+            // s'arrête après `PAUSE_KEEP` (voir `run`). Reprise immédiate, même avec un casque Bluetooth.
+            self.pause_stop_at = Some(Instant::now() + PAUSE_KEEP);
+        } else {
+            self.pause_stop_at = None;
+            // Pause : la sortie tourne encore un court instant, le temps que le son descende en fondu (voir le
+            // callback), puis elle s'arrête. Arrêtée net, elle coupait le son au milieu d'un tampon (petit clic).
+            if p && running {
+                thread::sleep(Duration::from_millis(30));
+            }
+            // Reprise sans rien à jouer (file terminée) : la sortie reste arrêtée au lieu de tourner sur du silence.
+            self.run_stream(!p && something);
+        }
+        let _ = self.events.send(EngineEvent::StateChanged);
+    }
+
+    /// Saut impossible (titre entendu déjà entièrement décodé) : tout s'arrête là, position gardée. En lecture, le lecteur
+    /// recharge le titre à cette position (`SeekFailed`) ; en pause, la reprise le fera (voir `Resume` dans dz-core).
+    /// Avant, le saut était ignoré et l'affichage revenait en arrière une à deux secondes plus tard.
+    fn seek_failed(&mut self, ms: u64) {
+        self.cur = None;
+        self.incoming = None;
+        self.next = None;
+        self.flush();
+        self.announced = None;
+        self.shared.idle.store(true, Ordering::Relaxed);
+        self.shared.position_ms.store(ms, Ordering::Relaxed);
+        let ev = if self.shared.paused.load(Ordering::Relaxed) { EngineEvent::StateChanged } else { EngineEvent::SeekFailed { ms } };
+        let _ = self.events.send(ev);
+    }
+
+    /// Met en marche ou arrête le flux de sortie (sans le fermer : la reprise est immédiate, le tampon est gardé).
+    fn run_stream(&mut self, run: bool) {
+        let Some(o) = self.out.as_mut() else { return };
+        if o.running == run {
+            return;
+        }
+        let done = if run { o.stream.play().is_ok() } else { o.stream.pause().is_ok() };
+        if done {
+            o.running = run;
+        }
+    }
+
+    fn start_track(&mut self, track: Track, start_ms: u64) {
+        self.shared.idle.store(false, Ordering::Relaxed);
+        // Enchaînement : le titre d'avant s'entend encore (jusqu'à 0,5 s) ; sa durée change quand le nouveau commence
+        // vraiment (voir `update_position`). Avant, l'ancien titre s'affichait un instant avec la nouvelle durée.
+        if self.segments.is_empty() {
+            self.shared.duration_ms.store(track.duration_ms, Ordering::Relaxed);
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.segments.push_back(Segment {
+            seq,
+            id: track.id,
+            start_sample: self.written,
+            start_ms,
+            duration_ms: track.duration_ms,
+        });
+        self.cur = Some(track);
+    }
+
+    fn handle(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Load { id, src, ext } => {
+                if !self.ensure_output() {
+                    // Aucune sortie (seul casque débranché…) : le titre demandé ne joue pas, l'ancien n'est pas gardé (une
+                    // reprise le relançait alors que l'écran montrait le nouveau), et plus d'« en lecture » sans son.
+                    self.cur = None;
+                    self.incoming = None;
+                    self.next = None;
+                    self.shared.idle.store(true, Ordering::Relaxed);
+                    self.shared.playing.store(false, Ordering::Relaxed);
+                    let _ = self.events.send(EngineEvent::StateChanged);
+                    return;
+                }
+                let (rate, ch) = self.out.as_ref().map(|o| (o.rate, o.channels)).unwrap_or((44_100, 2));
+                self.cur = None;
+                self.incoming = None;
+                self.next = None;
+                self.flush();
+                self.announced = None;
+                // Autre titre : la position repart de zéro (un titre en échec était relancé à celle de l'ancien). Même
+                // titre rechargé (reprise après coupure) : sa position est gardée pour y revenir.
+                if id != self.shared.current_id.load(Ordering::Relaxed) {
+                    self.shared.position_ms.store(0, Ordering::Relaxed);
+                }
+                match open_track(Pending { id, src, ext }, rate, ch) {
+                    Ok(t) => {
+                        self.start_track(t, 0);
+                        self.set_paused(false);
+                    }
+                    Err(e) => {
+                        // Rien à jouer : la sortie s'arrêtera dans 30 s si le lecteur ne relance rien (voir `idle_stop_at`).
+                        // Plus « en lecture » non plus (l'interface et les contrôles du système l'affichaient sans aucun son).
+                        self.shared.idle.store(true, Ordering::Relaxed);
+                        self.shared.playing.store(false, Ordering::Relaxed);
+                        let _ = self.events.send(EngineEvent::StateChanged);
+                        self.idle_stop_at = Some(Instant::now() + IDLE_STOP);
+                        self.err(id, e.to_string());
+                    }
+                }
+            }
+            Cmd::QueueNext { id, src, ext } => {
+                let p = Pending { id, src, ext };
+                // Le titre en cours est déjà entièrement décodé (saut près de la fin, titre très court) mais encore en train de jouer :
+                // le suivant est enchaîné tout de suite. Sinon il attendrait une fin de décodage déjà passée et la lecture resterait bloquée.
+                if self.cur.is_none() && self.incoming.is_none() && !self.segments.is_empty() {
+                    if let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.channels)) {
+                        match open_track(p, rate, ch) {
+                            Ok(t) => self.start_track(t, 0),
+                            Err(e) => self.fail(id, e),
+                        }
+                        return;
+                    }
+                }
+                self.next = Some(p);
+            }
+            Cmd::ClearNext => self.next = None,
+            // Même chose qu'un chargement, avec la piste déjà préparée (et déjà en partie ou entièrement téléchargée).
+            Cmd::SkipNext => match self.next.take() {
+                Some(p) => self.handle(Cmd::Load { id: p.id, src: p.src, ext: p.ext }),
+                None => {
+                    // Suivant déjà passé dans `cur` (décodage du titre d'avant fini, sa fin encore dans le tampon, jusqu'à
+                    // 0,5 s) mais pas encore audible : on y passe tout de suite, depuis son début. Avant : « échec », le
+                    // cœur le rechargeait (téléchargé une 2e fois) et il démarrait puis redémarrait à 0:00.
+                    let audible = self.segments.front().map(|s| s.id);
+                    let waiting = self.incoming.is_none() && audible.is_some() && self.cur.as_ref().is_some_and(|t| Some(t.id) != audible);
+                    let restarted = waiting && self.cur.as_mut().is_some_and(|t| t.seek(0).is_ok());
+                    match self.cur.as_ref().filter(|_| restarted).map(|t| (t.id, t.duration_ms)) {
+                        Some((id, duration_ms)) => {
+                            self.flush();
+                            let seq = self.next_seq;
+                            self.next_seq += 1;
+                            // Nouveau segment : annoncé au premier son (`TrackStarted`), comme un enchaînement normal.
+                            self.segments.push_back(Segment { seq, id, start_sample: 0, start_ms: 0, duration_ms });
+                            self.shared.position_ms.store(0, Ordering::Relaxed);
+                            self.set_paused(false);
+                        }
+                        None => {
+                            let _ = self.events.send(EngineEvent::SkipFailed);
+                        }
+                    }
+                }
+            },
+            Cmd::Pause => self.set_paused(true),
+            Cmd::Resume => {
+                // Sortie perdue puis reprise : on la rouvre (sur le périphérique disponible) à l'endroit où on s'était arrêté.
+                if self.out.is_none() && self.cur.is_some() {
+                    let pos = self.lost_pos.take().or(Some(self.shared.position_ms.load(Ordering::Relaxed)));
+                    if !self.rebuild_output(pos) {
+                        self.set_paused(true);
+                        return;
+                    }
+                }
+                self.set_paused(false);
+            }
+            Cmd::SetDevice(name) => {
+                // Même choix, et c'est bien ce périphérique qui est ouvert (pas celui par défaut, pris en repli quand il
+                // avait disparu) : rien à faire.
+                let open = self.out.as_ref().map(|o| o.name.as_str());
+                if name == self.device && name.as_deref().map_or(true, |n| open.map_or(true, |o| o == n)) {
+                    return;
+                }
+                self.device = name;
+                self.last_default_check = Instant::now();
+                if self.out.is_some() && (self.cur.is_some() || !self.segments.is_empty()) {
+                    // Le titre continue sur le nouveau périphérique, à la même position.
+                    let pos = self.shared.position_ms.load(Ordering::Relaxed);
+                    self.rebuild_or_pause(pos);
+                } else {
+                    self.out = None; // sera rouverte sur le bon périphérique au prochain titre
+                    if let Ok(mut info) = self.shared.out_info.lock() {
+                        info.clear();
+                    }
+                }
+            }
+            Cmd::ReopenOutput => {
+                if self.cur.is_some() {
+                    // Même titre, même position ; pause ou lecture inchangée.
+                    let pos = self.lost_pos.take().unwrap_or_else(|| self.shared.position_ms.load(Ordering::Relaxed));
+                    self.rebuild_or_pause(pos);
+                } else {
+                    self.out = None; // rouverte au prochain titre
+                }
+            }
+            Cmd::Stop => {
+                self.cur = None;
+                self.incoming = None;
+                self.next = None;
+                self.flush();
+                self.announced = None;
+                self.shared.idle.store(true, Ordering::Relaxed);
+                self.shared.playing.store(false, Ordering::Relaxed);
+                self.shared.position_ms.store(0, Ordering::Relaxed);
+                // Arrêt demandé : la sortie s'arrête tout de suite au lieu de tourner sur du silence (le prochain titre la relance).
+                self.idle_stop_at = None;
+                self.run_stream(false);
+                let _ = self.events.send(EngineEvent::StateChanged);
+            }
+            Cmd::Seek(ms) => {
+                if self.out.is_none() && self.cur.is_some() {
+                    // Sortie perdue (pause) : la reprise partira de là.
+                    self.lost_pos = Some(ms);
+                    self.shared.position_ms.store(ms, Ordering::Relaxed);
+                    let _ = self.events.send(EngineEvent::StateChanged);
+                    return;
+                }
+                // Pendant un fondu, le titre affiché est déjà l'entrant (annoncé au début du fondu) : un saut le vise lui.
+                // On termine donc le fondu d'un coup et on saute dans le titre entrant. Avant que le fondu soit audible,
+                // le titre affiché est encore le sortant, dont le décodeur est déjà arrivé à la fin : le saut est ignoré.
+                if let Some(inc_id) = self.incoming.as_ref().map(|t| t.id) {
+                    if self.segments.front().map(|s| s.id) != Some(inc_id) {
+                        self.seek_failed(ms);
+                        return;
+                    }
+                    self.cur = self.incoming.take();
+                }
+                let audible = self.segments.front().map(|s| s.id);
+                let Some(track) = self.cur.as_mut() else {
+                    // Plus rien à jouer (fin de file, titre en échec) : le saut était perdu et la reprise repartait de 0:00.
+                    // La position est gardée pour la reprise (voir `Resume` dans dz-core). Traité ici, dans l'ordre des
+                    // commandes : un saut envoyé juste après un chargement vise bien le titre chargé.
+                    if self.shared.idle.load(Ordering::Relaxed) {
+                        self.shared.position_ms.store(ms, Ordering::Relaxed);
+                    } else {
+                        self.seek_failed(ms); // fin du dernier titre encore en train de jouer
+                    }
+                    return;
+                };
+                if Some(track.id) != audible {
+                    if audible.is_some() {
+                        self.seek_failed(ms); // décodeur déjà passé au titre suivant
+                    }
+                    return;
+                }
+                let ms = if track.duration_ms > 0 { ms.min(track.duration_ms.saturating_sub(1)) } else { ms };
+                match track.seek(ms) {
+                    Ok(actual) => {
+                        let id = track.id;
+                        let dur = track.duration_ms;
+                        let seq = self.segments.front().map_or(0, |s| s.seq);
+                        // Le titre suivant déjà préparé reste valable : un saut dans le titre en cours ne le change pas.
+                        self.flush();
+                        self.segments.push_back(Segment { seq, id, start_sample: 0, start_ms: actual, duration_ms: dur });
+                        // Position à jour AVANT de prévenir : sinon les fenêtres reçoivent l'ancienne et n'ont la bonne qu'au point suivant (1 s).
+                        self.shared.position_ms.store(actual, Ordering::Relaxed);
+                        let _ = self.events.send(EngineEvent::StateChanged);
+                    }
+                    Err(e) => {
+                        let id = track.id;
+                        self.err(id, e.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pousse des échantillons dans le ring buffer. Renvoie `true` si quelque chose a été écrit.
+    fn pump(&mut self) -> bool {
+        let mut pushed_any = false;
+        loop {
+            // 1) vider le reliquat dans le ring buffer
+            if self.leftover_off < self.leftover.len() {
+                let Some(out) = self.out.as_mut() else { return pushed_any };
+                let rest = &self.leftover[self.leftover_off..];
+                let n = rest.len().min(out.producer.slots());
+                if n == 0 {
+                    return pushed_any;
+                }
+                if let Ok(mut chunk) = out.producer.write_chunk(n) {
+                    let (a, b) = chunk.as_mut_slices();
+                    let (r1, r2) = rest[..n].split_at(a.len());
+                    a.copy_from_slice(r1);
+                    b.copy_from_slice(r2);
+                    chunk.commit_all();
+                    out.pushed += n as u64;
+                }
+                self.leftover_off += n;
+                self.written += n as u64;
+                pushed_any = true;
+                if self.leftover_off < self.leftover.len() {
+                    return pushed_any; // ring plein
+                }
+                self.leftover.clear();
+                self.leftover_off = 0;
+            }
+            // 2) produire le bloc suivant (piste seule ou mélange de deux pistes)
+            let Some((rate, ch)) = self.out.as_ref().map(|o| (o.rate, o.channels)) else { return pushed_any };
+            match self.next_block(rate, ch) {
+                Some(block) => self.leftover = block,
+                None => return pushed_any,
+            }
+        }
+    }
+
+    fn fail(&mut self, id: i64, e: AudioError) {
+        self.err(id, e.to_string());
+    }
+
+    /// Titre suivant coupé avant d'être entendu : oublié, le lecteur le rechargera à la fin de celui qui joue. Avant, il était
+    /// annoncé puis fini aussitôt, et le titre d'après partait à sa place.
+    fn forget_unheard(&mut self, id: i64) {
+        if self.segments.len() >= 2 && self.segments.back().is_some_and(|s| s.id == id) {
+            self.segments.pop_back();
+        }
+    }
+
+    /// Prochain bloc d'échantillons à jouer. `None` : rien à produire pour l'instant.
+    fn next_block(&mut self, rate: u32, ch: usize) -> Option<Vec<f32>> {
+        // Début d'un fondu : la fin de la piste approche et la suivante est prête.
+        let xf_ms = self.shared.crossfade_ms.load(Ordering::Relaxed);
+        if xf_ms > 0 && self.incoming.is_none() && self.next.is_some() {
+            if let Some(cur) = self.cur.as_ref() {
+                if cur.duration_ms > 0 {
+                    let total = cur.duration_ms * u64::from(rate) / 1000;
+                    let remaining = total.saturating_sub(cur.delivered);
+                    // Jamais plus de la moitié de la piste.
+                    let xf_frames = (xf_ms * u64::from(rate) / 1000).min(total / 2);
+                    if xf_frames > 0 && remaining <= xf_frames {
+                        if let Some(p) = self.next.take() {
+                            let id = p.id;
+                            match open_track(p, rate, ch) {
+                                Ok(t) => {
+                                    self.fade_total = remaining.max(1);
+                                    self.fade_pos = 0;
+                                    // Le titre sortant s'entend encore tout ce temps une fois le suivant annoncé (écoute).
+                                    self.shared.fade_tail_ms.store(remaining * 1000 / u64::from(rate), Ordering::Relaxed);
+                                    let seq = self.next_seq;
+                                    self.next_seq += 1;
+                                    self.segments.push_back(Segment {
+                                        seq,
+                                        id: t.id,
+                                        start_sample: self.written,
+                                        start_ms: 0,
+                                        duration_ms: t.duration_ms,
+                                    });
+                                    self.incoming = Some(t);
+                                }
+                                Err(e) => self.fail(id, e),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Mélange pendant le fondu
+        if self.incoming.is_some() {
+            let want = 4096 - (4096 % ch);
+            let (Some(cur), Some(inc)) = (self.cur.as_mut(), self.incoming.as_mut()) else {
+                // Piste sortante disparue (erreur) : la piste entrante prend le relais seule.
+                self.cur = self.incoming.take();
+                return Some(Vec::new());
+            };
+            if let Err(e) = cur.fill(ch, want) {
+                let id = cur.id;
+                self.cur = self.incoming.take();
+                self.fail(id, e);
+                return Some(Vec::new());
+            }
+            if let Err(e) = inc.fill(ch, want) {
+                let id = inc.id;
+                self.incoming = None;
+                self.forget_unheard(id);
+                self.fail(id, e);
+                return Some(Vec::new());
+            }
+            let n = cur.pending.len().min(inc.pending.len()).min(want);
+            let n = n - n % ch;
+            if n == 0 {
+                // La piste sortante est vide (fin de fichier) : le fondu est terminé.
+                self.cur = self.incoming.take();
+                return Some(Vec::new());
+            }
+            let mixed = mix_equal_power(&cur.pending[..n], &inc.pending[..n], ch, self.fade_pos, self.fade_total);
+            cur.pending.drain(..n);
+            inc.pending.drain(..n);
+            let frames = (n / ch) as u64;
+            cur.delivered += frames;
+            inc.delivered += frames;
+            self.fade_pos += frames;
+            if self.fade_pos >= self.fade_total {
+                self.cur = self.incoming.take();
+            }
+            return Some(mixed);
+        }
+
+        // --- Lecture normale d'une seule piste
+        let track = self.cur.as_mut()?;
+        if track.pending.is_empty() {
+            if let Err(e) = track.fill(ch, 1) {
+                let id = track.id;
+                self.cur = None;
+                // Le suivant préparé est lâché aussi : sinon le moteur ne voyait jamais la fin (ni « fini », ni suivant)
+                // et restait « en lecture » sans son. Le lecteur retente ou passe au suivant lui-même.
+                self.next = None;
+                self.forget_unheard(id);
+                self.fail(id, e);
+                return None;
+            }
+        }
+        if !track.pending.is_empty() {
+            let block = std::mem::take(&mut track.pending);
+            track.delivered += (block.len() / ch) as u64;
+            return Some(block);
+        }
+        // Fin de fichier : enchaînement sans coupure sur la piste suivante, si elle est prête.
+        let ended = self.cur.take();
+        // « Répéter le titre » sans suivant préparé : le même titre repart du début, sans coupure, avec ce qui est déjà
+        // reçu (fichier téléchargé ou flux gardé sur le disque). Retour en arrière impossible : comme avant.
+        if self.next.is_none() && self.shared.loop_current.load(Ordering::Relaxed) {
+            if let Some(mut t) = ended {
+                if let Ok(at) = t.seek(0) {
+                    t.delivered = 0;
+                    self.start_track(t, at);
+                    return None;
+                }
+            }
+        }
+        if let Some(p) = self.next.take() {
+            let id = p.id;
+            match open_track(p, rate, ch) {
+                Ok(t) => self.start_track(t, 0),
+                Err(e) => self.fail(id, e),
+            }
+        }
+        None
+    }
+
+    fn update_position(&mut self) {
+        let Some(o) = &self.out else { return };
+        let played = o.ctl.played.load(Ordering::Relaxed).saturating_sub(self.played_base);
+        let per_ms = (o.rate as u64 * o.channels as u64).max(1);
+
+        while self.segments.len() >= 2 && self.segments[1].start_sample <= played {
+            self.segments.pop_front();
+        }
+        let Some(front) = self.segments.front() else { return };
+
+        if self.announced != Some(front.seq) && played >= front.start_sample {
+            self.announced = Some(front.seq);
+            self.shared.current_id.store(front.id, Ordering::Relaxed);
+            self.shared.duration_ms.store(front.duration_ms, Ordering::Relaxed);
+            let _ = self.events.send(EngineEvent::TrackStarted { id: front.id });
+        }
+        let pos = front.start_ms + played.saturating_sub(front.start_sample) * 1000 / per_ms;
+        self.shared.position_ms.store(pos, Ordering::Relaxed);
+        self.shared.playing.store(!self.shared.paused.load(Ordering::Relaxed), Ordering::Relaxed);
+
+        // Fin : plus de décodeur, plus de suivant, ring buffer entièrement joué.
+        if self.cur.is_none() && self.incoming.is_none() && self.next.is_none() && self.leftover_off >= self.leftover.len()
+            && self.segments.len() == 1 && played >= self.written
+        {
+            let id = front.id;
+            self.segments.clear();
+            self.announced = None;
+            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.idle.store(true, Ordering::Relaxed);
+            // Dernier titre joué : la sortie s'arrêtera dans 30 s si rien n'est relancé d'ici là (voir `idle_stop_at`).
+            self.idle_stop_at = Some(Instant::now() + IDLE_STOP);
+            let _ = self.events.send(EngineEvent::Finished { id });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[cfg(windows)]
+    #[test]
+    fn audio_thread_priority_is_really_raised() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut c_void;
+            fn GetThreadPriority(thread: *mut c_void) -> i32;
+        }
+        let priority = std::thread::spawn(|| {
+            raise_audio_thread();
+            // SAFETY: pseudo-handle du thread appelant.
+            unsafe { GetThreadPriority(GetCurrentThread()) }
+        });
+        assert_eq!(priority.join().unwrap(), 15);
+    }
+
+    fn id3(size: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, size];
+        v.extend(std::iter::repeat(0u8).take(size as usize));
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn read_all(mut s: SkipId3) -> Vec<u8> {
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn skips_empty_and_filled_tags() {
+        for size in [0u8, 5, 100] {
+            let s = SkipId3::new(Box::new(Cursor::new(id3(size, b"AUDIO")))).unwrap();
+            assert_eq!(s.byte_len(), Some(5));
+            assert_eq!(read_all(s), b"AUDIO");
+        }
+    }
+
+    #[test]
+    fn leaves_untagged_streams_alone() {
+        let s = SkipId3::new(Box::new(Cursor::new(b"RIFF0123456789".to_vec()))).unwrap();
+        assert_eq!(read_all(s), b"RIFF0123456789");
+    }
+
+    #[test]
+    fn seek_is_relative_to_audio_start() {
+        let mut s = SkipId3::new(Box::new(Cursor::new(id3(0, b"ABCDEF")))).unwrap();
+        assert_eq!(s.seek(SeekFrom::Start(2)).unwrap(), 2);
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"CD");
+        assert_eq!(s.seek(SeekFrom::End(-1)).unwrap(), 5);
+    }
+
+    /// Données réelles : un aperçu Deezer (étiquette ID3 vide). Ignoré si le fichier est absent.
+    #[test]
+    fn opens_real_deezer_preview() {
+        let p = std::env::temp_dir().join("prev.mp3");
+        let Ok(f) = std::fs::File::open(p) else { return };
+        let t = open_track(Pending { id: 1, src: Box::new(f), ext: Some("mp3".into()) }, 48_000, 2)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(t.src_ch >= 1);
+    }
+
+    /// Compte les octets lus : ce que le réseau devrait livrer.
+    struct Counted(Cursor<Vec<u8>>, Arc<std::sync::atomic::AtomicUsize>);
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.fetch_add(n, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.0.seek(to) }
+    }
+    impl MediaSource for Counted {
+        fn is_seekable(&self) -> bool { true }
+        fn byte_len(&self) -> Option<u64> { Some(self.0.get_ref().len() as u64) }
+    }
+
+    /// Épisode de 30 min repris à 22 min 30 : à sa place, sans lire tout ce qui précède. Débit variable : mode exact gardé.
+    #[test]
+    fn a_long_constant_mp3_seeks_without_reading_what_precedes() {
+        let frames = 30 * 60 * 44_100 / 1152;
+        let mut mp3 = vec![0u8; frames * 417]; // trames muettes, 128 kbit/s, 44,1 kHz
+        mp3.chunks_exact_mut(417).for_each(|f| f[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]));
+        for variable in [false, true] {
+            let mut data = mp3.clone();
+            if variable {
+                data[36..40].copy_from_slice(b"Xing");
+                data[43] = 1; // nombre de trames présent
+                data[44..48].copy_from_slice(&(frames as u32).to_be_bytes());
+            }
+            let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let src = Counted(Cursor::new(data), read.clone());
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("mp3".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            read.store(0, Ordering::Relaxed);
+            let at = t.seek(1_350_000).unwrap_or_else(|e| panic!("{e}"));
+            assert!(at.abs_diff(1_350_000) < 500, "arrivé à {at}");
+            assert_eq!(read.load(Ordering::Relaxed) > 10_000_000, variable);
+            assert_eq!(t.seek(0).unwrap_or_else(|e| panic!("{e}")), 0);
+        }
+    }
+
+    /// Petit fichier WAV (silence) ouvert comme un vrai titre.
+    /// FLAC de 2 min à débit très inégal : le son de chaque trame est son numéro. Un repère toutes les 10 s environ.
+    fn flac(table: bool) -> Vec<u8> {
+        let crc = |d: &[u8], poly: u16, top: u16| d.iter().fold(0u16, |c, b| {
+            (0..8).fold(c ^ if top == 0x80 { u16::from(*b) } else { u16::from(*b) << 8 }, |c, _| if c & top != 0 { c << 1 ^ poly } else { c << 1 })
+        });
+        let frames = 120 * 44_100 / 4096u64;
+        let (mut sound, mut points) = (Vec::new(), Vec::new());
+        for i in 0..frames {
+            if i % 108 == 0 {
+                points.extend([&(i * 4096).to_be_bytes()[..], &(sound.len() as u64).to_be_bytes()[..], &[0x10, 0]].concat());
+            }
+            let mut f = vec![0xFF, 0xF8, 0xC9, 0x18];
+            match i {
+                0..=0x7F => f.push(i as u8),
+                _ => f.extend([0xC0 | (i >> 6) as u8, 0x80 | (i & 0x3F) as u8]),
+            }
+            f.push(crc(&f, 0x07, 0x80) as u8);
+            for _ in 0..2 {
+                // Trame muette toute petite, ou 8 Ko par canal.
+                let (kind, n) = if i % 50 < 20 { (2, 4096) } else { (0, 1) };
+                f.push(kind);
+                (0..n).for_each(|_| f.extend((i as u16).to_be_bytes()));
+            }
+            f.extend(crc(&f, 0x8005, 0x8000).to_be_bytes());
+            sound.extend(f);
+        }
+        points.extend([&[0xFF; 8][..], &[0; 10]].concat()); // place vide
+        let mut info = vec![0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
+        info.extend((44_100u64 << 44 | 1 << 41 | 15 << 36 | frames * 4096).to_be_bytes());
+        info.resize(34, 0);
+        let mut out = b"fLaC".to_vec();
+        let blocks = [(0, info), (3, points), (1, vec![0; 8192])];
+        for (kind, body) in blocks.iter().filter(|b| table || b.0 != 3) {
+            out.push(if *kind == 1 { 0x81 } else { *kind });
+            out.extend(&(body.len() as u32).to_be_bytes()[1..]);
+            out.extend(body);
+        }
+        out.extend(sound);
+        out
+    }
+
+    /// Un saut dans un FLAC avec repères tombe sur la bonne trame, presque toujours du premier coup : une requête à Deezer
+    /// par place demandée quand le titre n'est pas encore reçu.
+    #[test]
+    fn flac_seeks_go_straight_to_the_right_place() {
+        struct Places(Cursor<Vec<u8>>, Arc<Mutex<Vec<u64>>>);
+        impl Read for Places {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { self.0.read(b) }
+        }
+        impl Seek for Places {
+            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+                let at = self.0.seek(to)?;
+                self.1.lock().unwrap().push(at);
+                Ok(at)
+            }
+        }
+        impl MediaSource for Places {
+            fn is_seekable(&self) -> bool { true }
+            fn byte_len(&self) -> Option<u64> { self.0.byte_len() }
+        }
+        for table in [true, false] {
+            let places = Arc::new(Mutex::new(Vec::new()));
+            let src = Places(Cursor::new(flac(table)), places.clone());
+            let mut t = open_track(Pending { id: 1, src: Box::new(src), ext: Some("flac".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(t.table.is_some(), table);
+            let (mut tries, mut n) = (0, 0);
+            // Vers l'avant, vers l'arrière, début et toute fin.
+            for ms in (0..119_000).step_by(1_700).chain([118_900, 60_000, 59_999, 10_031, 1, 0]) {
+                places.lock().unwrap().clear();
+                let at = t.seek(ms).unwrap_or_else(|e| panic!("{ms} : {e}"));
+                let frame = ms * 44_100 / 1000 / 4096;
+                assert!(at.abs_diff(frame * 4096 * 1000 / 44_100) <= 1, "{ms} : arrivé à {at}");
+                // Les trames qui suivent aussi : la première peut être juste et la suite abîmée (voir `SkipId3::seek`).
+                for next in frame..(frame + 6).min(120 * 44_100 / 4096) {
+                    let mut out = Vec::new();
+                    t.step(2, &mut out).unwrap_or_else(|e| panic!("{e}"));
+                    assert_eq!((out[0] * 32_768.0) as u64, next, "son d'une autre trame à {ms}");
+                }
+                tries += places.lock().unwrap().len();
+                n += 1;
+            }
+            if table {
+                assert!(tries * 2 < n * 3, "{tries} places demandées pour {n} sauts");
+            }
+        }
+    }
+
+    /// Dernier repère hors du titre (fichier abîmé) : repères ignorés, le titre s'ouvre quand même.
+    #[test]
+    fn a_flac_with_a_broken_table_still_opens() {
+        let mut data = flac(true);
+        let last = 46 + 18 * 11 + 8;
+        data[last..last + 8].fill(0xFF);
+        let t = open_track(Pending { id: 1, src: Box::new(Cursor::new(data)), ext: Some("flac".into()) }, 44_100, 2).unwrap_or_else(|e| panic!("{e}"));
+        assert!(t.table.is_none());
+    }
+
+    fn wav_track(id: i64) -> Track {
+        let data_len = 4u32 * 100;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(36 + data_len).to_le_bytes());
+        v.extend_from_slice(b"WAVEfmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&2u16.to_le_bytes());
+        v.extend_from_slice(&48_000u32.to_le_bytes());
+        v.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        v.extend_from_slice(&4u16.to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data_len.to_le_bytes());
+        v.resize(v.len() + data_len as usize, 0);
+        open_track(Pending { id, src: Box::new(Cursor::new(v)), ext: Some("wav".into()) }, 48_000, 2)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Changement de sortie : on reprend le titre réellement entendu, pas celui que le décodeur prépare.
+    #[test]
+    fn output_change_resumes_the_track_heard() {
+        let (_tx, rx) = mpsc::channel();
+        let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        let seg = |id| Segment { seq: 0, id, start_sample: 0, start_ms: 0, duration_ms: 0 };
+        // Fondu enchaîné : on entend déjà le titre entrant, il devient le titre en cours, à la même position.
+        w.cur = Some(wav_track(1));
+        w.incoming = Some(wav_track(2));
+        w.segments.push_back(seg(2));
+        assert_eq!(w.audible_resume(1234), Some(1234));
+        assert_eq!(w.cur.as_ref().map(|t| t.id), Some(2));
+        assert!(w.incoming.is_none());
+        // Fin d'un enchaînement : on entend encore la fin du titre 1 alors que le 2 est prêt ; le 2 repart du début.
+        w.segments.clear();
+        w.segments.push_back(seg(1));
+        w.announced = Some(7);
+        assert_eq!(w.audible_resume(500), Some(0));
+        assert_eq!(w.announced, None);
+        // Cas simple : le titre entendu est le titre en cours.
+        w.segments.clear();
+        w.segments.push_back(seg(2));
+        assert_eq!(w.audible_resume(800), Some(800));
+        // Plus rien en cours : rien à reprendre.
+        w.cur = None;
+        assert_eq!(w.audible_resume(800), None);
+    }
+
+    #[test]
+    fn equal_power_fade_keeps_energy_and_hits_the_ends() {
+        let n = 1000;
+        // Niveau modéré (sous le seuil du limiteur une fois mélangé) : le mélange est exactement celui de la courbe.
+        let a = vec![0.5f32; n * 2];
+        let b = vec![0.5f32; n * 2];
+        let out = mix_equal_power(&a, &b, 2, 0, n as u64);
+        // Début : seulement la piste sortante ; fin : seulement l'entrante.
+        assert!((out[0] - 0.5).abs() < 1e-3);
+        assert!((out[(n - 1) * 2] - 0.5).abs() < 0.01);
+        // Deux sources identiques : l'énergie (somme des carrés des gains) est constante = 1.
+        for (i, f) in out.chunks_exact(2).enumerate() {
+            let t = i as f32 / n as f32;
+            let (si, co) = (t * std::f32::consts::FRAC_PI_2).sin_cos();
+            assert!((si * si + co * co - 1.0).abs() < 1e-5);
+            assert!(f[0] > 0.49, "pas de creux de volume au milieu du fondu: {}", f[0]);
+        }
+        // Deux titres à pleine puissance : la somme (jusqu'à 1,41) n'est plus déformée ici ; le limiteur de la sortie la
+        // ramène sous son plafond, sans écrêtage.
+        let loud = vec![1.0f32; n * 2];
+        let out3 = mix_equal_power(&loud, &loud, 2, 0, n as u64);
+        assert!(out3[n] > 1.3, "somme intacte au milieu du fondu : {}", out3[n]);
+        let mut l = Limiter::new(48_000);
+        assert!(out3.iter().all(|&x| l.apply(x) <= Limiter::CEIL + 1e-6), "écrêtage pendant le fondu");
+        // Sources opposées au milieu : tout vient de la piste sortante au début.
+        let out2 = mix_equal_power(&[0.6, 0.6], &[0.0, 0.0], 2, 0, 100);
+        assert!((out2[0] - 0.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gain_goes_from_minus_10_to_plus_12_db() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let e = Engine::start(tx);
+        let gain = || f32::from_bits(e.shared.boost.load(Ordering::Relaxed));
+        e.set_boost_db(-10.0);
+        assert!((gain() - 0.3162).abs() < 1e-3, "−10 dB ≈ ×0,316 : {}", gain());
+        e.set_boost_db(-40.0);
+        assert!((gain() - 0.3162).abs() < 1e-3, "borné à −10 dB");
+        e.set_boost_db(0.0);
+        assert!((gain() - 1.0).abs() < 1e-6);
+        e.set_boost_db(30.0);
+        assert!((gain() - 3.981).abs() < 1e-2, "borné à +12 dB");
+    }
+
+    #[test]
+    fn limiter_is_transparent_below_the_ceiling_and_never_exceeds_it() {
+        let mut l = Limiter::new(48_000);
+        for x in [0.0f32, 0.3, -0.7, 0.97, -0.98] {
+            l.frame();
+            assert_eq!(l.apply(x), x, "inchangé sous le plafond");
+        }
+        for x in [1.5f32, -2.0, 1.2, 4.0] {
+            l.frame();
+            assert!(l.apply(x).abs() <= Limiter::CEIL + 1e-6, "jamais au-dessus du plafond : {x}");
+        }
+        // Après les pics, le gain remonte : 2 s plus tard, le son est de nouveau strictement inchangé.
+        for _ in 0..96_000 {
+            l.frame();
+        }
+        assert_eq!(l.apply(0.5), 0.5);
+    }
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Deezer Lite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="platform.js"></script>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="tray.css" />
+</head>
+<body class="tray">
+  <main class="tray-card" id="card">
+    <section class="now">
+      <img id="cover" alt="" />
+      <div class="meta">
+        <div id="title" class="t">Rien en lecture</div>
+        <div id="artist" class="a"></div>
+      </div>
+    </section>
+
+    <section class="controls">
+      <button id="repeat" class="icon-btn mode" aria-label="Répéter : désactivé" data-icon="repeat"></button>
+      <button id="prev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
+      <button id="toggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
+      <button id="next" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
+      <button id="shuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+    </section>
+
+    <section class="seek off" id="seekbox">
+      <span id="tcur" class="time">0:00</span>
+      <input id="tseek" type="range" min="0" max="1000" value="0" aria-label="Position dans le titre" />
+      <span id="ttot" class="time">0:00</span>
+    </section>
+
+    <section class="vol">
+      <button id="mute" class="icon-btn" aria-label="Couper le son" data-icon="volume-2"></button>
+      <input id="volume" type="range" min="0" max="100" value="50" aria-label="Volume" />
+    </section>
+
+    <section class="actions">
+      <button id="open" class="row-btn"><span class="ic-wrap" data-icon="external-link"></span>Ouvrir Deezer Lite</button>
+      <button id="quit" class="row-btn danger"><span class="ic-wrap" data-icon="power"></span>Quitter</button>
+    </section>
+  </main>
+  <script src="tray.js"></script>
+</body>
+</html>

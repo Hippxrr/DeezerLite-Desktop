@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Deezer Lite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="platform.js"></script>
+  <link rel="stylesheet" href="style.css" />
+  <style id="user-theme"></style>
+</head>
+<body>
+  <div id="ambient" aria-hidden="true"></div>
+
+  <!-- Démarrage : juste le logo pendant la reconnexion automatique (la page de connexion n'apparaît que si elle est nécessaire) -->
+  <section id="splash" class="center-screen" aria-label="Chargement"><div class="launch-heart" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></section>
+
+  <!-- Connexion -->
+  <section id="login" class="center-screen" hidden>
+    <img class="logo" src="logo.png" alt="" width="128" height="128" />
+    <h1>Deezer Lite</h1>
+    <p class="sub">Connecte-toi pour retrouver ta musique.</p>
+    <button id="web-login" class="btn primary big">Se connecter avec Deezer</button>
+    <p class="hint">Une fenêtre Deezer s'ouvre. L'application ne voit jamais ton mot de passe.</p>
+    <details>
+      <summary>Coller l'arl à la main</summary>
+      <form id="login-form">
+        <input id="arl" type="password" autocomplete="off" spellcheck="false" placeholder="arl" />
+        <button type="submit" class="btn glass">Valider</button>
+      </form>
+    </details>
+    <p id="login-msg" class="hint" role="status"></p>
+  </section>
+
+  <!-- Application -->
+  <section id="app" hidden>
+    <nav id="topbar">
+      <button id="back" class="icon-btn" aria-label="Retour" data-icon="chevron-left" hidden></button>
+      <div id="tabs" role="tablist">
+        <button role="tab" data-view="home"><span class="tab-ic" data-icon="house" aria-hidden="true"></span>Accueil</button>
+        <button role="tab" data-view="search"><span class="tab-ic" data-icon="search" aria-hidden="true"></span>Rechercher</button>
+        <button role="tab" data-view="library"><span class="tab-ic" data-icon="library" aria-hidden="true"></span>Bibliothèque</button>
+      </div>
+      <div id="account"><button id="settings-btn" class="icon-btn" aria-label="Réglages" title="Réglages" data-icon="sliders"></button><button id="logout" class="icon-btn" aria-label="Se déconnecter" title="Se déconnecter" data-icon="log-out"></button><button id="quit-app" class="icon-btn" aria-label="Quitter complètement l'application" title="Quitter complètement" data-icon="x"></button></div>
+    </nav>
+
+    <main id="view" tabindex="-1"></main>
+
+    <div id="toast" role="alert" hidden></div>
+
+    <!-- Barre de lecture flottante -->
+    <div id="dock" hidden>
+      <button id="dock-now" class="now" aria-label="Ouvrir le lecteur">
+        <img id="dock-cover" alt="" src="data:image/svg+xml," />
+        <span class="meta"><span id="dock-title">Aucune piste</span><span id="dock-artist"></span></span>
+      </button>
+      <div class="transport">
+        <button id="repeat" class="icon-btn mode" aria-label="Répéter" data-icon="repeat"></button>
+        <button id="jback" class="icon-btn" aria-label="Reculer de 15 secondes" title="Reculer de 15 secondes" data-icon="back-15" hidden></button>
+        <button id="prev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
+        <button id="toggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
+        <button id="next" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
+        <button id="jfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
+        <button id="shuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+      </div>
+      <div class="seek">
+        <span id="cur">0:00</span>
+        <div id="bar" class="bar" role="slider" aria-label="Position" tabindex="0"><div class="trk"><div id="fill" class="fill"></div></div><div id="thumb" class="thumb"></div></div>
+        <span id="dur">0:00</span>
+      </div>
+      <div class="vol"><button id="more-btn" class="icon-btn" aria-label="Plus d'options" aria-haspopup="true" data-icon="more"></button><button id="queue-btn" class="icon-btn" aria-label="File d'attente" data-icon="list"></button><button id="mute" class="icon-btn" aria-label="Couper le son" data-icon="volume-2"></button><input id="volume" type="range" min="0" max="100" value="50" aria-label="Volume" /><button id="dock-close" class="icon-btn" aria-label="Fermer le titre en cours" title="Fermer le titre en cours" data-icon="x"></button></div>
+    </div>
+
+    <!-- Lecteur plein écran -->
+    <div id="full" hidden>
+      <div id="full-bg" aria-hidden="true"></div>
+      <button id="full-close" class="close-btn" aria-label="Réduire le lecteur" data-icon="chevron-down"></button>
+      <button id="full-fs" class="close-btn fs-btn" aria-label="Plein écran (F11)" title="Plein écran (F11)" data-icon="expand"></button>
+      <button id="full-mini" class="close-btn fs-btn mini-btn" aria-label="Pochette dans une petite fenêtre" title="Pochette dans une petite fenêtre" data-icon="pip"></button>
+      <img id="full-cover" alt="" />
+      <div class="full-info">
+        <h2 id="full-title"></h2>
+        <p id="full-artist"></p>
+        <div id="lyrics" class="lyrics" tabindex="0" aria-label="Paroles"></div>
+        <div class="seek big">
+          <span id="fcur">0:00</span>
+          <div id="fbar" class="bar" role="slider" aria-label="Position" tabindex="0"><div class="trk"><div id="ffill" class="fill"></div></div><div id="fthumb" class="thumb"></div></div>
+          <span id="fdur">0:00</span>
+        </div>
+        <!-- Deux groupes de part et d'autre du bouton lecture : il reste centré même quand des boutons sont masqués. -->
+        <div class="transport big">
+          <div class="t-side left">
+            <button id="fheart" class="icon-btn" aria-label="Aimer" data-icon="heart"></button>
+            <button id="frepeat" class="icon-btn mode" aria-label="Répéter" data-icon="repeat"></button>
+            <button id="fjback" class="icon-btn" aria-label="Reculer de 15 secondes" title="Reculer de 15 secondes" data-icon="back-15" hidden></button>
+            <button id="fprev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
+          </div>
+          <button id="ftoggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
+          <div class="t-side right">
+            <button id="fnext" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
+            <button id="fjfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
+            <button id="fshuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+            <button id="flyrics" class="icon-btn mode" aria-label="Paroles" aria-pressed="false" data-icon="lyrics"></button>
+            <button id="fqueue" class="icon-btn" aria-label="File d'attente" data-icon="list"></button>
+          </div>
+        </div>
+        <div class="fvol">
+          <button id="fmute" class="icon-btn" aria-label="Couper le son" data-icon="volume-2"></button>
+          <input id="fvolume" type="range" min="0" max="100" value="50" aria-label="Volume" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside id="queue" hidden aria-label="File d'attente">
+    <header>
+      <div><h2>File d'attente</h2><p id="queue-sub" class="hint"></p></div>
+      <div class="q-actions">
+        <button id="queue-close" class="icon-btn" aria-label="Fermer" data-icon="x"></button>
+      </div>
+    </header>
+    <div id="queue-list"></div>
+  </aside>
+  <div id="offline" hidden role="status">Hors connexion — la lecture et les listes reprendront au retour du réseau.</div>
+
+  <p id="not-tauri" class="hint center" hidden>Ouvre cette page via l'application (<code>cargo run -p deezer-lite</code>).</p>
+  <script src="main.js"></script>
+</body>
+</html>

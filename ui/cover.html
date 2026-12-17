@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Deezer Lite</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="platform.js"></script>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="cover.css" />
+</head>
+<body class="cover-win">
+  <!-- Cadre aux coins arrondis : la fenêtre elle-même est transparente. -->
+  <div id="frame" class="frame">
+    <!-- Pochette seule ; la fenêtre se déplace en la faisant glisser. -->
+    <img id="art" alt="" data-tauri-drag-region draggable="false" />
+    <!-- Commandes, visibles au survol seulement. -->
+    <div id="hud" class="hud" data-tauri-drag-region>
+      <div class="hud-top" data-tauri-drag-region>
+        <button id="close" class="hud-btn" aria-label="Fermer" data-icon="x"></button>
+        <button id="expand" class="hud-btn" aria-label="Revenir au lecteur" data-icon="maximize"></button>
+      </div>
+      <div class="hud-mid" data-tauri-drag-region>
+        <button id="prev" class="hud-btn big" aria-label="Précédent" data-icon="skip-back"></button>
+        <button id="toggle" class="hud-btn play" aria-label="Lecture / pause" data-icon="play"></button>
+        <button id="next" class="hud-btn big" aria-label="Suivant" data-icon="skip-forward"></button>
+      </div>
+      <div class="hud-bottom" data-tauri-drag-region>
+        <div id="title" class="t" data-tauri-drag-region></div>
+        <div id="artist" class="a" data-tauri-drag-region></div>
+        <!-- Barre de progression : cliquer ou glisser pour avancer dans le titre. -->
+        <div id="seek" class="cseek"><div class="line"><div id="fill"></div></div><div id="knob" class="knob"></div></div>
+      </div>
+    </div>
+    <!-- Coin pour agrandir ou réduire, toujours en carré. -->
+    <div id="grip" class="grip" aria-hidden="true"></div>
+  </div>
+  <script src="cover.js"></script>
+</body>
+</html>
