@@ -2877,7 +2877,7 @@ function start() {
         bars("Par heure", s.by_hour, s.by_hour.map((_, i) => `${i} h – ${i + 1} h`), (i) => (i % 3 ? "" : `${i} h`)),
         bars("Par jour de la semaine", s.by_weekday, WEEK_DAYS, (i) => WEEK_DAYS[i].slice(0, 3)),
       ]).filter(Boolean),
-      s.untimed ? h("p", { class: "hint mm-foot" }, `Deezer n'a pas noté le temps de ${fmtCount(s.untimed)} écoute${s.untimed > 1 ? "s" : ""} : le vrai temps est plus long.`) : null,
+      s.untimed ? h("p", { class: "hint mm-foot" }, `Deezer n'a pas donné la durée de ${plays(s.untimed)} : ${s.untimed > 1 ? "elles sont comptées" : "elle est comptée"}, mais pas dans le temps d'écoute.`) : null,
       actions, updateHost,
       h("p", { class: "hint mm-foot" }, "Calculé sur cet ordinateur à partir de tes données Deezer. Une écoute compte à partir de 30 secondes.")));
   }
