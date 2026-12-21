@@ -40,6 +40,9 @@ pub enum AudioError {
     /// Flux réseau coupé pendant un saut (et non un fichier abîmé).
     #[error("décodage: {0}")]
     Cut(String),
+    /// Flux annulé par le lecteur (titre quitté) pendant qu'on l'attendait.
+    #[error("décodage: {0}")]
+    Cancelled(String),
 }
 
 /// Événements remontés au `Player`.
@@ -871,6 +874,9 @@ impl Track {
                     return Ok(Step::Eof)
                 }
                 Err(SymError::ResetRequired) => return Ok(Step::Eof),
+                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::ConnectionAborted => {
+                    return Err(AudioError::Cancelled(e.to_string()))
+                }
                 Err(e) => return Err(AudioError::Decode(e.to_string())),
             };
             if packet.track_id() != self.track_id {
@@ -1468,8 +1474,9 @@ impl Worker {
         self.announced = None;
         self.shared.idle.store(true, Ordering::Relaxed);
         self.shared.position_ms.store(ms, Ordering::Relaxed);
-        let ev = if self.shared.paused.load(Ordering::Relaxed) { EngineEvent::StateChanged } else { EngineEvent::SeekFailed { ms } };
-        let _ = self.events.send(ev);
+        // Rechargement raté (réseau coupé) : avant, la sortie restait en marche, sur du silence.
+        self.idle_stop_at = Some(Instant::now() + IDLE_STOP);
+        let _ = self.events.send(EngineEvent::SeekFailed { ms });
     }
 
     /// Met en marche ou arrête le flux de sortie (sans le fermer : la reprise est immédiate, le tampon est gardé).
@@ -1855,7 +1862,10 @@ impl Worker {
                 self.cur = None;
                 // Le suivant préparé est lâché aussi : sinon le moteur ne voyait jamais la fin (ni « fini », ni suivant)
                 // et restait « en lecture » sans son. Le lecteur retente ou passe au suivant lui-même.
-                self.next = None;
+                // Sauf titre quitté par « suivant » : le saut vers ce suivant arrive juste après (voir dz-core).
+                if !matches!(e, AudioError::Cancelled(_)) {
+                    self.next = None;
+                }
                 self.forget_unheard(id);
                 self.fail(id, e);
                 return None;
@@ -2214,6 +2224,12 @@ mod tests {
             assert_eq!((w.cur.is_none(), w.shared.idle.load(Ordering::Relaxed)), (kept, kept));
             let failed = std::iter::from_fn(|| rx_events.try_recv().ok()).filter(|e| matches!(e, EngineEvent::Error { id: 7, .. })).count();
             assert_eq!(failed, 1);
+            // Titre quitté (flux annulé) pendant sa lecture : le suivant déjà prêt est gardé, le saut vers lui arrive.
+            if kind == ConnectionAborted {
+                w.next = Some(Pending { id: 8, src: Box::new(Cursor::new(wav(10))), ext: Some("wav".into()) });
+                while w.next_block(48_000, 2).is_some() {}
+                assert!(w.cur.is_none() && w.next.is_some());
+            }
         }
     }
 
