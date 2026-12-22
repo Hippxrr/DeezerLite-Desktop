@@ -2597,9 +2597,9 @@ function start() {
         if (tab === "albums" || tab === "artists") favorites[tab === "albums" ? "album" : "artist"] = Promise.resolve(new Set(c.map((x) => x.id)));
         if (!alive(token)) return;
         refreshPins(c, tab === "playlists");
-        // Un élément affiché à l'accueil n'apparaît plus dans la Bibliothèque, sauf les albums : tous, même épinglés (comme
-        // sur iPhone). Avant, un album aimé puis épinglé semblait absent de ses albums.
-        let list = applyLibOrder(tab, (tab === "playlists" ? [FLOW_CARD, LOVED_CARD, MP3_CARD, ...(podcastsOn ? [PODCASTS_CARD] : []), ...c] : c).filter((x) => tab === "albums" || !onHome(x)));
+        // Une playlist affichée à l'accueil n'apparaît plus dans la Bibliothèque ; albums et artistes : tous, même épinglés
+        // (comme sur iPhone). Avant, un album ou un artiste aimé puis épinglé semblait absent.
+        let list = applyLibOrder(tab, (tab === "playlists" ? [FLOW_CARD, LOVED_CARD, MP3_CARD, ...(podcastsOn ? [PODCASTS_CARD] : []), ...c] : c).filter((x) => tab !== "playlists" || !onHome(x)));
         if (!list.length) { body.replaceChildren(h("p", { class: "empty" }, "Rien ici pour le moment.")); }
         else {
           const grid = h("div", { class: "grid fade-in" + (layoutOf("library") === "list" ? " as-list" : "") }, list.map((x) => card(x)));

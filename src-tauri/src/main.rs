@@ -76,6 +76,29 @@ fn play_from(state: State<'_, AppState>) -> Option<(String, i64)> {
 /// Numéro de la dernière demande de lecture. Flow, qui attend Deezer, ne lance plus rien si une autre lecture a été
 /// demandée entre-temps (avant, sur un réseau lent, il remplaçait l'album lancé juste après).
 static PLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Demande de lecture encore en attente de Deezer pendant laquelle une pause a été demandée (voir `launch`).
+static PAUSED_PLAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Pause et lecture demandées par l'utilisateur (page, touches du clavier, icône, menu du Mac).
+fn pause_player(player: &PlayerHandle) -> Result<(), dz_core::PlayerError> {
+    PAUSED_PLAY.store(PLAY_GEN.load(Ordering::SeqCst), Ordering::SeqCst);
+    player.pause()
+}
+
+fn resume_player(player: &PlayerHandle) -> Result<(), dz_core::PlayerError> {
+    PAUSED_PLAY.store(0, Ordering::SeqCst);
+    player.resume()
+}
+
+/// Lance la file de la demande `play`, reçue de Deezer ; en pause si l'utilisateur l'a demandée pendant l'attente. Avant, la
+/// musique partait quand même.
+fn launch(player: &PlayerHandle, play: u64, cmd: PlayerCmd) -> Result<(), dz_core::PlayerError> {
+    player.send(cmd)?;
+    if PAUSED_PLAY.load(Ordering::SeqCst) == play {
+        return pause_player(player);
+    }
+    Ok(())
+}
 
 /// Volume principal et sortie par défaut suivis par les notifications de Windows (voir `dz_os::watch_audio`).
 #[cfg(windows)]
@@ -626,12 +649,12 @@ fn close_track(state: State<'_, AppState>) -> Result<(), IpcError> {
 
 #[tauri::command]
 fn pause(state: State<'_, AppState>) -> Result<(), IpcError> {
-    Ok(state.player.pause()?)
+    Ok(pause_player(&state.player)?)
 }
 
 #[tauri::command]
 fn resume(state: State<'_, AppState>) -> Result<(), IpcError> {
-    Ok(state.player.resume()?)
+    Ok(resume_player(&state.player)?)
 }
 #[tauri::command]
 fn seek(state: State<'_, AppState>, ms: u64) -> Result<(), IpcError> {
@@ -1001,7 +1024,7 @@ async fn play_track_mix(state: State<'_, AppState>, id: i64) -> Result<(), IpcEr
         return Ok(());
     }
     let context = dz_api::ListenContext::from_page("trackmix", id);
-    state.player.send(PlayerCmd::PlayQueue { tracks, index: 0, context }).map_err(|e| IpcError::Other(e.to_string()))
+    Ok(launch(&state.player, play, PlayerCmd::PlayQueue { tracks, index: 0, context })?)
 }
 
 /// Titre lancé depuis la recherche : son mix (titres du même style) ajouté à la suite, comme l'app Deezer. Appelé une
@@ -1026,7 +1049,7 @@ async fn play_flow(state: State<'_, AppState>) -> Result<(), IpcError> {
     // Le Flow de ce compte (session forcément ouverte : Flow vient d'arriver).
     let user = state.api.session().await.map_or(0, |s| s.user_id);
     let context = dz_api::ListenContext::from_page("flow", user as i64);
-    Ok(state.player.send(PlayerCmd::PlayFlow { tracks, context })?)
+    Ok(launch(&state.player, play, PlayerCmd::PlayFlow { tracks, context })?)
 }
 
 #[tauri::command]
@@ -2221,7 +2244,7 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
         match ev.id().as_ref() {
             "quit-app" => app.exit(0),
             "cmd-play" => {
-                let _ = if player.shared.playing.load(Ordering::Relaxed) { player.pause() } else { player.resume() };
+                let _ = if player.shared.playing.load(Ordering::Relaxed) { pause_player(player) } else { resume_player(player) };
             }
             "cmd-next" => {
                 let _ = player.send(PlayerCmd::Next);
@@ -2432,10 +2455,10 @@ fn main() {
             let media = Media::new(hwnd, move |c| {
                 let _ = match c {
                     // Pause et lecture immédiates (le son suit tout de suite, même si le lecteur attend le réseau).
-                    MediaCmd::Play => cmd_player.resume(),
-                    MediaCmd::Pause => cmd_player.pause(),
+                    MediaCmd::Play => resume_player(&cmd_player),
+                    MediaCmd::Pause => pause_player(&cmd_player),
                     MediaCmd::Toggle => {
-                        if cmd_player.shared.playing.load(Ordering::Relaxed) { cmd_player.pause() } else { cmd_player.resume() }
+                        if cmd_player.shared.playing.load(Ordering::Relaxed) { pause_player(&cmd_player) } else { resume_player(&cmd_player) }
                     }
                     MediaCmd::Next => cmd_player.send(PlayerCmd::Next),
                     MediaCmd::Previous => cmd_player.send(PlayerCmd::Prev),
