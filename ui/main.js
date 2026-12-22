@@ -1297,7 +1297,7 @@ function start() {
       { label: "Écouter juste après", disabled: off, onclick: () => queueAdd(t) },
       ...(playFrom ? [{ label: "Lire à partir de", disabled: off, onclick: playFrom }] : []),
       { sep: true },
-      { label: isLiked ? "Ne plus aimer" : "Aimer", onclick: () => toggleLike(t.id) },
+      { label: isLiked ? "Ne plus aimer" : "Aimer", onclick: () => toggleLike(t.id, t) },
       { label: "Ajouter à une playlist", submenu: async () => {
         const pls = await myPlaylists();
         return [
@@ -1380,6 +1380,14 @@ function start() {
   document.addEventListener("click", () => { closeCtx(); document.querySelectorAll(".sort-menu").forEach((m) => m.remove()); });
   document.addEventListener("scroll", (e) => { if (e.target instanceof Element && (e.target.closest(".ctx-menu") || e.target.id === "lyrics")) return; closeCtx(); }, true);
   window.addEventListener("blur", closeCtx);
+
+  // ---- Contenu explicite (Réglages › Lecture, éteint par défaut), présenté comme dans l'app Deezer : « E » après le titre dans
+  // les listes, devant lui dans les lecteurs, « EXPLICIT » sur la page d'un album. Les marques sont toujours dans la page,
+  // cachées par le style sans la classe `explicit` : le réglage agit tout de suite, sans rien recharger ni demander à Deezer.
+  let explicitOn = false;
+  try { explicitOn = localStorage.getItem("explicit") === "1"; } catch { /* ignoré */ }
+  document.documentElement.classList.toggle("explicit", explicitOn);
+  const explicitMark = (t, look = "") => (t.explicit ? h("span", { class: `xp ${look}`, role: "img", "aria-label": "Explicite", title: "Explicite" }) : null);
 
   const LOVED_CARD = { kind: "loved", id: 0, title: "Titres aimés", subtitle: "", cover_url: null };
 
@@ -1623,9 +1631,16 @@ function start() {
     // Le sélecteur de fichiers du Mac ignore le type demandé : seul un .mp3 est accepté (le contenu est vérifié à l'envoi).
     if (!/\.mp3$/i.test(file.name)) { toast("Choisis un fichier MP3."); return; }
     let tags = {};
-    try { tags = await invoke("mp3_tags", new Uint8Array(await file.slice(0, 1 << 20).arrayBuffer())); } catch { /* sans étiquette */ }
+    let cover = null;
+    // 4 Mo : la pochette est rangée avec le nom, au début du fichier (une plus grosse est quand même envoyée, sans être montrée).
+    try {
+      const head = new Uint8Array(await file.slice(0, 4 << 20).arrayBuffer());
+      tags = await invoke("mp3_tags", head);
+      const image = await invoke("mp3_cover", head);
+      if (image.byteLength) cover = await blobToDataUrl(new Blob([image]));
+    } catch { /* sans étiquette */ }
     const r = await mp3Dialog("Importer un MP3", "Importer",
-      { title: tags.title || file.name.replace(/\.mp3$/i, ""), artist: tags.artist || sessionInfo?.name || "", album: tags.album || "", file });
+      { title: tags.title || file.name.replace(/\.mp3$/i, ""), artist: tags.artist || sessionInfo?.name || "", album: tags.album || "", cover, file });
     if (!r) return;
     toast("Envoi du MP3…");
     try {
@@ -1904,9 +1919,10 @@ function start() {
     return b;
   }
 
-  function heart(id) {
+  function heart(t) {
+    const id = t.id;
     const b = h("button", { class: "heart" + (liked.has(id) ? " on" : ""), "data-id": id, "aria-label": "Aimer",
-      onclick: (e) => { e.stopPropagation(); toggleLike(id); } });
+      onclick: (e) => { e.stopPropagation(); toggleLike(id, t); } });
     setIcon(b, liked.has(id) ? "heart-fill" : "heart");
     return b;
   }
@@ -1932,7 +1948,7 @@ function start() {
     heartsSent.delete(key);
     return accepted === undefined ? s.real : null;
   }
-  async function toggleLike(id) {
+  async function toggleLike(id, track) {
     if (id >= EPISODE_BASE) return; // pas de « J'aime » pour un épisode de podcast
     const want = !liked.has(id);
     noteLikeEdit(id);
@@ -1941,6 +1957,8 @@ function start() {
     heartSending(`track:${id}`, !want);
     want ? liked.add(id) : liked.delete(id);
     refreshHearts();
+    // « Titres aimés » affichés : le titre y arrive aussitôt (retiré si Deezer refuse). Avant, seulement une fois la page rouverte.
+    if (want && lovedPage && alive(lovedPage.token)) lovedPage.add(track);
     try {
       await invoke("set_liked", { id, liked: want });
       heartSent(`track:${id}`, want);
@@ -1949,13 +1967,17 @@ function start() {
     }
     catch (e) {
       const real = heartSent(`track:${id}`);
-      if (real !== null) { real ? liked.add(id) : liked.delete(id); refreshHearts(); }
+      if (real !== null) {
+        real ? liked.add(id) : liked.delete(id);
+        refreshHearts();
+        if (!real && lovedPage && alive(lovedPage.token)) lovedPage.drop(id);
+      }
       err(e);
     } finally {
       noteLikeEdit(id); // réponse arrivée : une liste demandée avant reste dépassée pour ce titre
     }
   }
-  let lovedPage = null; // { token, drop } tant que la page « Titres aimés » est affichée
+  let lovedPage = null; // { token, drop, add } tant que la page « Titres aimés » est affichée
 
   function refreshHearts() {
     document.querySelectorAll(".heart").forEach((b) => {
@@ -2052,7 +2074,7 @@ function start() {
       const d = split ? tracks[i].disk : 0;
       const n = (counts.get(d) ?? 0) + 1;
       counts.set(d, n);
-      row.querySelector(".tt").textContent = `${n}. ${tracks[i].title}`;
+      row.querySelector(".tt > span").textContent = `${n}. ${tracks[i].title}`;
       if (split && n === 1) row.before(h("h3", { class: "disc" }, `CD ${d}`));
     });
   }
@@ -2084,10 +2106,10 @@ function start() {
         h("div", { class: "t-art" },
           h("img", { src: trackCover(t) ?? FALLBACK_COVER, alt: "", loading: "lazy" }),
           iconEl("play", "t-play")),
-        h("div", { style: "min-width:0" }, h("div", { class: "tt" }, t.title), h("div", { class: "ts" }, off ? unavailableLabel(t) : `${t.artist} · ${t.album}`)),
+        h("div", { style: "min-width:0" }, h("div", { class: t.explicit ? "tt with-xp" : "tt" }, h("span", {}, t.title), explicitMark(t)), h("div", { class: "ts" }, off ? unavailableLabel(t) : `${t.artist} · ${t.album}`)),
         h("span", { class: "tdate", title: t.release_date ? `Date de sortie : ${t.release_date}` : "" }, fmtDate(t.release_date)),
         h("span", { class: "td" }, fmt(t.duration_s * 1000)),
-        heart(t.id), moreBtn(t, menu));
+        heart(t), moreBtn(t, menu));
     }));
   }
 
@@ -2107,7 +2129,7 @@ function start() {
 
   const SORTS = {
     date_desc: ["Date d'ajout (récent)", (a, b) => (b.added_at ?? 0) - (a.added_at ?? 0)],
-    date_asc: ["Date d'ajout (ancien)", (a, b) => (a.added_at ?? 0) - (b.added_at ?? 0)],
+    date_asc: ["Date d'ajout (ancien)", (a, b) => (a.added_at || Number.MAX_SAFE_INTEGER) - (b.added_at || Number.MAX_SAFE_INTEGER)],
     title: ["Titre", (a, b) => frColl.compare(a.title, b.title)],
     artist: ["Artiste", (a, b) => frColl.compare(a.artist, b.artist) || frColl.compare(a.title, b.title)],
     album: ["Album", (a, b) => frColl.compare(a.album, b.album)],
@@ -2381,7 +2403,7 @@ function start() {
         h("button", { class: "ta-latest fade-in", onclick: () => { remember({ t: "card", c: l }); go("collection", { kind: "album", id: l.id }); },
           oncontextmenu: (e) => showCtx(e, l, remember) },
           h("img", { src: l.cover_url || FALLBACK_COVER, alt: "" }),
-          h("div", { class: "ta-txt" }, h("span", { class: "ta-badge" }, "Dernière sortie"), h("div", { class: "ta-l-title" }, l.title),
+          h("div", { class: "ta-txt" }, h("span", { class: "ta-badge" }, "Dernière sortie"), h("div", { class: "ta-l-title" }, l.title, explicitMark(l, "full")),
             l.subtitle ? h("div", { class: "ta-sub" }, l.subtitle) : null)));
     });
     return box;
@@ -3335,13 +3357,15 @@ function start() {
     }
     // Un titre retiré (plus aimé, ou enlevé de la playlist) disparaît tout de suite, sans recharger la page.
     // Résumé de l'en-tête (nombre de titres, durée) recalculé aussi : avant, il gardait l'ancien nombre.
-    const drop = (id) => {
-      c.tracks = c.tracks.filter((x) => x.id !== id);
+    const drop = (id) => show(c.tracks.filter((x) => x.id !== id));
+    const add = (t) => { if (!c.tracks.some((x) => x.id === t.id)) show([{ ...t, added_at: Math.floor(Date.now() / 1000) }, ...c.tracks]); };
+    const show = (tracks) => {
+      c.tracks = tracks;
       renderList();
       const sum = root.querySelector(".detail-sum");
       if (sum) sum.textContent = tracksSummary(c.tracks, c.release_date);
     };
-    if (c.kind === "loved") lovedPage = { token, drop };
+    if (c.kind === "loved") lovedPage = { token, drop, add };
     // Sa propre playlist : on peut en retirer un titre depuis son menu.
     const extraMenu = c.kind === "mp3" ? (t) => [{ sep: true }, { label: "Modifier…", onclick: () => editMp3(t) },
       { label: "Supprimer du compte…", danger: true, onclick: async () => { if (await deleteMp3(t)) drop(t.id); } }]
@@ -3375,6 +3399,8 @@ function start() {
         // Titres aimés et MP3 : leur sous-titre (« Playlist · 808 titres ») répétait le nombre de titres écrit juste sous
         // le nom, comme sur l'iPhone il n'est plus affiché.
         h("div", {}, c.kind === "loved" || c.kind === "mp3" ? null : h("p", { class: "hint" }, c.subtitle),
+          // Un seul titre explicite suffit, comme chez Deezer.
+          c.kind === "album" && c.tracks.some((t) => t.explicit) ? h("span", { class: "xp word" }, "EXPLICIT") : null,
           h("h1", renamer(c) ? { title: "Clic droit : renommer", oncontextmenu: (e) => showMenu(e, [{ label: "Renommer…", onclick: renamer(c) }]) } : {}, titleOf(c)),
           c.kind !== "artist" && c.tracks.length ? h("p", { class: "hint detail-sum" }, tracksSummary(c.tracks, c.release_date)) : null,
           // Comme l'app Deezer : cœur (album), lien, et l'aléatoire en grand à droite. Avant, « Lecture », « Aléatoire » et
@@ -3497,11 +3523,13 @@ function start() {
     $("dock").hidden = false; // la barre n'apparaît qu'au premier son
     const art = trackCover(info);
     $("dock-title").textContent = info.title;
+    $("dock-title").classList.toggle("xp-before", !!info.explicit);
     const sub = info.artist;
     $("dock-artist").textContent = sub;
     $("dock-cover").hidden = false;
     $("dock-cover").src = art ?? FALLBACK_COVER;
     $("full-title").textContent = info.title;
+    $("full-title").classList.toggle("xp-before", !!info.explicit);
     fitFullTitle();
     $("full-artist").textContent = sub;
     // Sans pochette : la pochette de remplacement (jamais celle du titre précédent).
@@ -3962,7 +3990,7 @@ function start() {
       } },
       iconEl("grip", "grip"),
       h("img", { src: t.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
-      h("div", { style: "min-width:0" }, h("div", { class: "qt" }, t.title), h("div", { class: "qs" }, t.artist)),
+      h("div", { style: "min-width:0" }, h("div", { class: t.explicit ? "qt with-xp" : "qt" }, h("span", {}, t.title), explicitMark(t)), h("div", { class: "qs" }, t.artist)),
       isCur ? h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused"), "aria-label": "En cours de lecture" }, h("i"), h("i"), h("i"))
         : h("span", { class: "qd" }, fmt(t.duration_s * 1000)));
     if (!isCur) {
@@ -4731,6 +4759,15 @@ function start() {
               paintReco();
               paint();
             } })),
+        setRow("Contenu explicite", "Sur les titres, les albums et les lecteurs, comme dans Deezer",
+          h("button", { class: "switch", role: "switch", "aria-checked": String(explicitOn), "aria-label": "Contenu explicite",
+            onclick: () => {
+              explicitOn = !explicitOn;
+              try { localStorage.setItem("explicit", explicitOn ? "1" : "0"); } catch { /* ignoré */ }
+              document.documentElement.classList.toggle("explicit", explicitOn);
+              fitFullTitle();
+              paint();
+            } })),
         setRow("Historique dans la file", null,
           h("button", { class: "switch", role: "switch", "aria-checked": String(queueHistory), "aria-label": "Historique dans la file",
             onclick: () => {
@@ -4948,7 +4985,7 @@ function start() {
   };
   $("volume").oninput = $("fvolume").oninput = onVolumeInput;
   document.addEventListener("click", (e) => { if (!e.target.closest(".vol-pop")) closeVolPop(); });
-  $("fheart").onclick = () => current && toggleLike(current.id);
+  $("fheart").onclick = () => current && toggleLike(current.id, current);
   // Ouverture/fermeture animées. Avec les View Transitions (Chromium/WebView2), la pochette et le titre
   // de la barre du bas se transforment en ceux du lecteur ; sinon, repli sur des transitions CSS.
   const canMorph = typeof document.startViewTransition === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -5217,7 +5254,7 @@ function start() {
       if (!$("full").hidden) closeFull();
       closeQueue();
       $("dock").hidden = true;
-      $("dock-title").textContent = "Aucune piste"; $("dock-artist").textContent = "";
+      $("dock-title").textContent = "Aucune piste"; $("dock-title").classList.remove("xp-before"); $("dock-artist").textContent = "";
       refreshHearts();
       document.querySelectorAll(".track.active, .mix-item.active, .hist-row.active").forEach((r) => r.classList.remove("active"));
       refreshRowIcons();

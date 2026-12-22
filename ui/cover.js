@@ -73,6 +73,11 @@ const big = (url) => (url ? url.replace("250x250", "1000x1000").replace("500x500
 let playing = false;
 let anchor = null; // dernière position reçue du lecteur, extrapolée localement pendant la lecture
 
+// Contenu explicite (Réglages › Lecture de la fenêtre principale), suivi en direct.
+const applyExplicit = () => { try { document.documentElement.classList.toggle("explicit", localStorage.getItem("explicit") === "1"); } catch { /* ignoré */ } };
+applyExplicit();
+window.addEventListener("storage", (e) => { if (e.key === "explicit") applyExplicit(); });
+
 let shownId = null;
 function setTrack(t) {
   // Autre titre : l'ancienne position n'est plus extrapolée (la barre attend celle du nouveau).
@@ -81,6 +86,7 @@ function setTrack(t) {
   // MP3 importé : la pochette choisie sur cet ordinateur, comme dans la fenêtre principale (si c'est toujours lui).
   localCover(t).then((own) => { if (own && shownId === t.id) $("art").src = own; });
   $("title").textContent = t ? t.title : "Rien en lecture";
+  $("title").classList.toggle("xp-before", !!t && !!t.explicit);
   $("artist").textContent = t ? t.artist : "";
   $("hud").classList.toggle("off", !t);
   if (!t) { anchor = null; paintLine(); }

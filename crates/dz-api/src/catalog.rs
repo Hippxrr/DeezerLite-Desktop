@@ -12,7 +12,8 @@ use crate::{DeezerClient, DeezerError, RawTrack, Result, TrackInfo};
 
 /// Titres aimés gardés sur l'appareil : compte, date de lecture, puis chaque fiche avec son jeton de lecture et son titre de
 /// remplacement (que `TrackInfo` n'écrit pas toujours).
-type KeptLoved = (u64, u64, Vec<(TrackInfo, Option<String>, Option<i64>)>);
+/// Dernier élément : version du contenu. Fichier sans lui (avant `TrackInfo::explicit`) : illisible, donc tout est relu.
+type KeptLoved = (u64, u64, Vec<(TrackInfo, Option<String>, Option<i64>)>, u8);
 
 /// Fiche d'un titre aimé à garder sur l'appareil. Sinon redemandée à chaque fois : titre pas encore lisible (il peut sortir
 /// d'une minute à l'autre) et MP3 importé (renommé depuis un autre appareil).
@@ -92,6 +93,8 @@ pub struct Card {
     pub group: &'static str,
     /// Identifiant texte pour les éléments qui n'ont pas d'identifiant numérique (mixes : « new-releases », genres : « channels/french-rap »).
     pub key: String,
+    /// Paroles explicites : renseigné pour les sorties d'un artiste (« Dernière sortie » de la recherche).
+    pub explicit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -207,6 +210,7 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
                 date: String::new(),
                 group: "",
                 key,
+                explicit: false,
             })
         }
         // « Mixes inspirés par » : un titre, dont l'appui lance le mix (voir `track_mix`).
@@ -222,6 +226,7 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
                 date: String::new(),
                 group: "",
                 key: String::new(),
+                explicit: false,
             })
         }
         // Podcast : affiché seulement si l'option Podcasts est allumée (l'app écarte sinon ses cartes).
@@ -238,6 +243,7 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
                 date: String::new(),
                 group: "",
                 key: String::new(),
+                explicit: false,
             })
         }),
         "channel" => {
@@ -257,6 +263,7 @@ fn page_item_card(item: &Value, uid: u64) -> Option<Card> {
                 date: String::new(),
                 group: "",
                 key: path,
+                explicit: false,
             })
         }
         _ => None,
@@ -291,7 +298,7 @@ fn add_flow_to_recent(sections: &mut [Section], recent: &Value) {
             sec.items.iter().position(|c| c.kind == kind && c.id == id)
         })
         .unwrap_or(sec.items.len());
-    let flow = Card { kind: "flow", id: 0, title: "Flow".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+    let flow = Card { kind: "flow", id: 0, title: "Flow".into(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new(), explicit: false };
     sec.items.insert(pos, flow);
 }
 
@@ -455,6 +462,7 @@ fn playlist_cards(items: &[Value], uid: u64) -> Vec<Card> {
                 date: String::new(),
                 group: "",
                 key: String::new(),
+                explicit: false,
             }
         })
         .filter(|c| c.id != 0)
@@ -474,6 +482,7 @@ fn album_cards(items: &[Value]) -> Vec<Card> {
             date: String::new(),
             group: "",
             key: String::new(),
+            explicit: false,
         })
         .filter(|c| c.id != 0)
         .collect()
@@ -534,6 +543,7 @@ fn release_card(a: &Value) -> Option<Card> {
         date,
         group,
         key: String::new(),
+        explicit: crate::is_explicit(a.get("EXPLICIT_ALBUM_CONTENT")),
     })
 }
 
@@ -550,6 +560,7 @@ fn artist_cards(items: &[Value]) -> Vec<Card> {
             date: String::new(),
             group: "",
             key: String::new(),
+            explicit: false,
         })
         .filter(|c| c.id != 0)
         .collect()
@@ -1149,8 +1160,12 @@ impl DeezerClient {
             None => None,
         };
         match read {
-            Some((owner, at, list)) if owner == user && now.checked_sub(at).is_some_and(|age| age < MAX_AGE) => {
+            Some((owner, at, list, _)) if owner == user && now.checked_sub(at).is_some_and(|age| age < MAX_AGE) => {
                 let known = list.into_iter().map(|(mut t, token, fallback)| {
+                    // La page n'a pas les jetons (voir `known_token`).
+                    if let Some(token) = &token {
+                        crate::keep_token(t.id, token);
+                    }
                     t.track_token = token;
                     t.fallback_id = fallback;
                     (t.id, t)
@@ -1172,7 +1187,7 @@ impl DeezerClient {
                 let (token, fallback) = (t.track_token.take(), t.fallback_id);
                 (t, token, fallback)
             });
-            let kept: KeptLoved = (user, read_at, list.collect());
+            let kept: KeptLoved = (user, read_at, list.collect(), 2);
             let Ok(bytes) = serde_json::to_vec(&kept) else { return };
             let tmp = path.with_extension("tmp");
             if valid() && std::fs::write(&tmp, bytes).is_ok() {
@@ -1428,6 +1443,11 @@ impl DeezerClient {
                     .pointer("/HIGHLIGHT/ITEM")
                     .filter(|_| vs(r.get("HIGHLIGHT").unwrap_or(&Value::Null), "TYPE") == "album")
                     .and_then(release_card)
+                    .map(|mut c| {
+                        // La mise en avant n'a pas l'information « explicite » : celle de la discographie.
+                        c.explicit |= releases.iter().any(|r| r.id == c.id && r.explicit);
+                        c
+                    })
                     .or_else(|| releases.first().cloned());
 
                 Ok(Collection {
@@ -1864,7 +1884,7 @@ mod reco_tests {
 
     #[test]
     fn flow_goes_where_deezer_puts_it() {
-        let card = |kind: &'static str, id: u64| Card { kind, id, title: String::new(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new() };
+        let card = |kind: &'static str, id: u64| Card { kind, id, title: String::new(), subtitle: String::new(), cover_url: None, owned: false, date: String::new(), group: "", key: String::new(), explicit: false };
         let mut secs = vec![Section { kind: "recent", title: "Écouté récemment".into(), items: vec![card("playlist", 1), card("artist", 2), card("album", 3)] }];
         // Ordre réel du site : playlist, podcast (absent de la rangée), artiste, Flow, album.
         let r = json!({ "me": { "recentlyPlayed": { "edges": [

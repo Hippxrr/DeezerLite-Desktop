@@ -196,6 +196,7 @@ $("repeat").onclick = () => {
 // l'ancienne répétition et l'ancien thème, et un clic envoyait le mauvais état.
 window.addEventListener("storage", (e) => {
   if (e.key === "theme") { applyTheme(); return; }
+  if (e.key === "explicit") { applyExplicit(); return; }
   if (e.key !== "shuffle" && e.key !== "repeat") return;
   try {
     shuffle = localStorage.getItem("shuffle") === "1";
@@ -205,10 +206,17 @@ window.addEventListener("storage", (e) => {
   paintModes();
 });
 
+// Contenu explicite (Réglages › Lecture de la fenêtre principale).
+function applyExplicit() {
+  try { document.documentElement.classList.toggle("explicit", localStorage.getItem("explicit") === "1"); } catch { /* ignoré */ }
+}
+applyExplicit();
+
 let trayTrackId = null;
 function setTrack(t) {
   hasTrack = !!t;
   $("title").textContent = t ? t.title : "Rien en lecture";
+  $("title").classList.toggle("xp-before", !!t && !!t.explicit);
   $("artist").textContent = t ? t.artist : "";
   $("cover").src = t && t.cover_url ? t.cover_url : FALLBACK;
   // MP3 importé : la pochette choisie sur cet ordinateur, comme dans la fenêtre principale (si c'est toujours lui).

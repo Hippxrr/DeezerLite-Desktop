@@ -433,10 +433,14 @@ fn mic_apps() -> Vec<String> {
 async fn lyrics(state: State<'_, AppState>, id: i64, fallback: Option<dz_api::LyricsQuery>) -> Result<Option<dz_api::Lyrics>, IpcError> {
     // Paroles Deezer d'abord. Genius seulement si Deezer n'en a pas (pas sur une erreur réseau) et si l'utilisateur l'a
     // autorisé (`fallback`) : jamais avant Deezer, ni pour rien. Une erreur Deezer reste une erreur (l'interface ne la garde
-    // pas comme « pas de paroles ») ; Genius injoignable ou bloquant : « pas de paroles ».
+    // pas comme « pas de paroles »), Genius injoignable aussi : avant, une coupure à ce moment-là passait pour « pas de paroles »
+    // pendant 30 min. Genius bloquant : « pas de paroles ».
     match (state.api.lyrics(id).await?, fallback) {
         (Some(l), _) => Ok(Some(l)),
-        (None, Some(q)) => Ok(state.api.lyrics_genius(&q).await.unwrap_or_default()),
+        (None, Some(q)) => match state.api.lyrics_genius(&q).await {
+            Err(dz_api::DeezerError::Http(h)) if h.is_connect() || h.is_timeout() || h.is_request() => Err(dz_api::DeezerError::Http(h).into()),
+            found => Ok(found.unwrap_or_default()),
+        },
         (None, None) => Ok(None),
     }
 }
@@ -491,6 +495,16 @@ fn mp3_tags(request: tauri::ipc::Request<'_>) -> serde_json::Value {
     serde_json::json!({ "title": title, "artist": artist, "album": album })
 }
 
+/// Pochette rangée dans un MP3 (JPEG ou PNG), pour la fenêtre d'import. Vide : aucune.
+#[tauri::command]
+fn mp3_cover(request: tauri::ipc::Request<'_>) -> tauri::ipc::Response {
+    let cover = match request.body() {
+        tauri::ipc::InvokeBody::Raw(data) => dz_api::read_mp3_cover(data),
+        _ => None,
+    };
+    tauri::ipc::Response::new(cover.unwrap_or_default())
+}
+
 fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> String {
     let raw = request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
     url::form_urlencoded::parse(format!("v={raw}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default()
@@ -508,6 +522,9 @@ async fn personal_upload(state: State<'_, AppState>, request: tauri::ipc::Reques
     let len = u32::from_be_bytes(data.get(..4).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
     let cover = data.get(4..4 + len).ok_or_else(bad)?;
     let mp3 = data.get(4 + len..).ok_or_else(bad)?;
+    // Sans autre choix, la pochette du fichier reste (lue avant la coupe, qui retire l'étiquette). Avant, elle était effacée.
+    let own = if cover.is_empty() { dz_api::read_mp3_cover(mp3) } else { None };
+    let cover = own.as_deref().unwrap_or(cover);
     // Le choix du fichier peut laisser passer autre chose (sur Mac, il ignore le type demandé) : envoyé sous le nom
     // « .mp3 », un M4A ou un WAV donnait un titre cassé chez Deezer.
     if !dz_api::is_mp3(mp3) {
@@ -2650,7 +2667,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_version, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            app_version, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile

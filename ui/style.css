@@ -23,6 +23,19 @@ img { display: block; }
    en haut à gauche, qui faisait comme un soleil). */
 #ambient { position: fixed; inset: 0; z-index: -1; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 13%, transparent), transparent 45%), var(--bg); }
 
+/* Contenu explicite (voir `explicitMark`) : caché sans le réglage. Le E est un dessin, pas une lettre : centré dans son cadre
+   quelle que soit la police (Windows et Mac n'ont pas la même). */
+:root { --xp-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Crect x='.75' y='.75' width='14.5' height='14.5' rx='2.5'/%3E%3Cpath d='M10 4.6H6v6.8h4M6 8h3.4'/%3E%3C/svg%3E");
+  --xp-full: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M3 0h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3zM5 3.8v8.4h6v-1.7H7V8.85h3.5v-1.7H7V5.5h4V3.8z'/%3E%3C/svg%3E"); }
+.xp { display: none; }
+.explicit .xp { display: inline-block; flex: none; width: 15px; height: 15px; background: var(--fg); -webkit-mask: var(--xp-line) center / contain no-repeat; mask: var(--xp-line) center / contain no-repeat; }
+.explicit .xp.full { width: 16px; height: 16px; margin-left: 8px; background: var(--muted); -webkit-mask-image: var(--xp-full); mask-image: var(--xp-full); vertical-align: -.1em; }
+.explicit .xp.word { width: auto; height: auto; margin: 4px 0 8px; padding: 3px 6px; border: 1.5px solid; border-radius: 4px; background: none; -webkit-mask: none; mask: none; font-size: 12px; font-weight: 700; line-height: 1; }
+/* Titre trop long : coupé par « … » avant le E, qui reste visible. */
+.explicit .with-xp { display: flex; align-items: center; gap: 7px; }
+.explicit .with-xp > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.explicit .xp-before::before { content: ""; display: inline-block; width: .9em; height: .9em; margin-right: .38em; background: var(--fg); -webkit-mask: var(--xp-full) center / contain no-repeat; mask: var(--xp-full) center / contain no-repeat; vertical-align: -.09em; }
+
 /* Boutons */
 .btn { padding: 12px 26px; border-radius: 999px; font-weight: 600; transition: transform .25s var(--ease), background .25s; }
 .btn:hover { transform: scale(1.04); }
