@@ -57,7 +57,7 @@ fn not_delivered(e: &dz_api::DeezerError) -> bool {
             h.is_connect() || portal_page || h.status().is_some_and(|s| matches!(s.as_u16(), 429 | 502 | 503 | 504))
         }
         dz_api::DeezerError::Gateway(g) => g.to_ascii_uppercase().contains("QUOTA"),
-        dz_api::DeezerError::InvalidArl | dz_api::DeezerError::SessionExpired => true,
+        dz_api::DeezerError::InvalidArl | dz_api::DeezerError::SessionExpired | dz_api::DeezerError::Unreachable => true,
         _ => false,
     }
 }
