@@ -2426,7 +2426,7 @@ function start() {
           h("span", { class: "hist-on" }, h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused") }, h("i"), h("i"), h("i"))));
         return h("div", { class: "hist-row" + (isCur ? " active" : ""), "data-tid": e.t === "track" ? e.track.id : null, oncontextmenu: ctx },
           h("button", { class: "hist-item", onclick: () => {
-            if (e.t === "q") { input.value = e.q; run(); input.focus(); }
+            if (e.t === "q") { remember(e); input.value = e.q; run(); input.focus(); }
             else if (e.t === "track") { remember(e); playWithMix(e.track); } // suivi de son mix, comme dans les résultats (avant : joué seul)
             else { remember(e); openCard(e.c); }
           } }, art, h("div", { class: "hist-txt" }, h("div", { class: "hist-t" }, label), sub ? h("div", { class: "hist-s" }, sub) : null)),
@@ -3781,7 +3781,10 @@ function start() {
     try { q = JSON.parse(localStorage.getItem("last_queue")); p = JSON.parse(localStorage.getItem("last_pos")); } catch { return; }
     const t = q && Array.isArray(q.tracks) ? q.tracks[q.index] : null;
     if (!t) return;
-    const ms = p && p.id === t.id ? Number(p.ms) || 0 : 0;
+    let ms = p && p.id === t.id ? Number(p.ms) || 0 : 0;
+    // Titre gardé à sa toute fin (file écoutée jusqu'au bout) : il repart du début. Avant, la reprise y sautait et rien ne
+    // jouait : il fallait un 2e appui.
+    if (t.duration_s && ms + 2000 >= t.duration_s * 1000) ms = 0;
     pendingRestore = { tracks: q.tracks, index: q.index, ms, from: q.from ?? null };
     queueTracks = q.tracks; queueIndex = q.index;
     setTrack(t);
