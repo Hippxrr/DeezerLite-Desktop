@@ -702,7 +702,8 @@ function start() {
       view.focus();
     });
   }
-  function chooseImage(max, quality) {
+  // `onFile` : appelée une fois le fichier choisi (sa lecture peut prendre un moment).
+  function chooseImage(max, quality, onFile) {
     return new Promise((resolve) => {
       // HEIC (photos d'iPhone) : lu par Windows, ou par le moteur de la fenêtre sur Mac ; AVIF : lu par ce moteur. Puis convertis comme les autres.
       const input = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/heic,image/heif,image/avif,.heic,.heif,.avif" });
@@ -711,6 +712,7 @@ function start() {
         const file = input.files && input.files[0];
         input.value = ""; // le fichier n'est plus référencé
         if (!file) return resolve(null);
+        onFile?.();
         // Le sélecteur du Mac ignore `accept` : ce qui n'est pas une image, ou dépasse 50 Mo, est refusé avant d'être lu.
         // Avant, le fichier était chargé en entier en mémoire (une vidéo choisie par erreur figeait la fenêtre).
         const isImage = file.type.startsWith("image/") || /\.(heic|heif|avif|png|jpe?g|webp|gif|bmp)$/i.test(file.name);
@@ -1405,6 +1407,19 @@ function start() {
     if (t && t.id < 0) { const own = coverGet(mp3CoverKey(t.id)); if (own) return own; }
     return t?.cover_url ?? null;
   }
+  // Pochette rangée dans un MP3, recadrée en carré et réduite à 600 px (JPEG) ; `null` si illisible.
+  async function squareJpeg(blob) {
+    try {
+      const bmp = await createImageBitmap(blob), side = Math.min(bmp.width, bmp.height), size = Math.min(side, 600);
+      const cv = document.createElement("canvas");
+      cv.width = cv.height = size;
+      const g = cv.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      g.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, size, size);
+      bmp.close();
+      return await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.9));
+    } catch { return null; }
+  }
   function chooseMp3File() {
     return new Promise((resolve) => {
       const input = h("input", { type: "file", accept: "audio/mpeg,audio/mp3,.mp3" });
@@ -1420,6 +1435,11 @@ function start() {
     const t = Math.round(Math.max(sec, 0) * 10); // dixièmes : 59,96 s s'affiche « 1:00.0 », pas « 0:60.0 »
     return `${Math.floor(t / 600)}:${((t % 600) / 10).toFixed(1).padStart(4, "0")}`;
   };
+  // Temps écrit au clavier : « 1:23.4 », « 1:23,4 », « 83 » (secondes) ou « 1:02:03 » ; `null` si ce n'en est pas un.
+  const parseCut = (text) => {
+    const parts = text.replace(/,/g, ".").split(":").map((p) => (/^\s*\d+\.?\d*\s*$/.test(p) ? Number(p) : NaN));
+    return parts.length <= 3 && parts.every(Number.isFinite) ? parts.reduce((t, p) => t * 60 + p, 0) : null;
+  };
   // `file` (import) : partie à garder, avec écoute pour placer le début et la fin.
   function mp3Dialog(heading, action, { title = "", artist = "", album = "", cover = null, coverSize = 1000, original, note = "", pickLabel = "Choisir la pochette…", file = null } = {}) {
     return new Promise((resolve) => {
@@ -1431,7 +1451,9 @@ function start() {
       const disc = h("input", { type: "text", value: album, placeholder: "Facultatif", maxlength: "120", spellcheck: "false" });
       const thumb = h("img", { class: "mp3-thumb", src: cover || FALLBACK_COVER, alt: "" });
       const pick = h("button", { type: "button", class: "btn glass", onclick: async () => {
-        const blob = await chooseImage(coverSize, 0.9);
+        // Image en cours de lecture (HEIC…) : pas d'envoi avant. Avant, le MP3 pouvait partir sans elle.
+        const blob = await chooseImage(coverSize, 0.9, () => { save.disabled = true; });
+        save.disabled = false;
         if (blob) { picked = blob; reset = false; thumb.src = await blobToDataUrl(blob); back.hidden = !canReset; }
       } }, pickLabel);
       const back = h("button", { type: "button", class: "btn glass", hidden: !canReset || cover === original, onclick: () => {
@@ -1456,7 +1478,13 @@ function start() {
         const head = h("div", { class: "trim-head", hidden: true });
         const trim = h("div", { class: "trim" }, h("div", { class: "trim-bars" }, bars), box, left, right, head);
         const scale = h("div", { class: "trim-scale" });
-        const fromLabel = h("span", {}), toLabel = h("span", {});
+        // Début et fin : à écrire au clavier. Pris à chaque touche ; Entrée valide le temps, sans envoyer le MP3.
+        const timeField = (side, label) => h("input", { type: "text", spellcheck: "false", "aria-label": label,
+          onfocus: (e) => e.target.select(),
+          oninput: (e) => { const t = parseCut(e.target.value); if (t != null) set(side, t); },
+          onblur: () => show(),
+          onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } } });
+        const fromField = timeField("l", "Début"), toField = timeField("r", "Fin");
         // Où on en est, en grand : la position de l'écoute, la poignée tenue, sinon la durée gardée. Avant, seulement
         // « 0:32 gardées » en petit : on ne savait pas où en était l'écoute.
         const caption = h("div", { class: "trim-cap" }), big = h("div", { class: "trim-big" });
@@ -1487,8 +1515,9 @@ function start() {
           bars.forEach((b, i) => b.classList.toggle("out", (i + 0.5) / BARS * dur < from || (i + 0.5) / BARS * dur > to));
           left.setAttribute("aria-valuetext", fmtCut(from));
           right.setAttribute("aria-valuetext", fmtCut(to));
-          fromLabel.textContent = `Début ${fmtCut(from)}`;
-          toLabel.textContent = `Fin ${fmtCut(to)}`;
+          // Pas pendant la frappe : le texte serait réécrit sous le curseur.
+          if (document.activeElement !== fromField) fromField.value = fmtCut(from);
+          if (document.activeElement !== toField) toField.value = fmtCut(to);
           readout();
         };
         const follow = () => {
@@ -1522,8 +1551,16 @@ function start() {
             grabbed = side;
             el.classList.add("grabbed");
             readout();
-            const r = trim.getBoundingClientRect();
-            const move = (ev) => set(side, ((ev.clientX - r.left) / r.width) * dur);
+            document.activeElement?.blur?.(); // temps en cours de frappe : il suit la poignée
+            const width = trim.getBoundingClientRect().width;
+            let x = e.clientX, at = e.timeStamp;
+            // Rapide, la poignée suit la souris exactement ; lent, jusqu'à 10 fois plus fin (comme sur iPhone).
+            const move = (ev) => {
+              const dx = ev.clientX - x, speed = Math.abs(dx) / Math.max(ev.timeStamp - at, 1) * 1000;
+              x = ev.clientX; at = ev.timeStamp;
+              const fast = Math.min(Math.max((speed - 20) / 200, 0), 1);
+              set(side, (side === "l" ? from : to) + dx / width * dur * (0.1 + 0.9 * fast));
+            };
             const stop = () => {
               el.removeEventListener("pointermove", move);
               el.removeEventListener("pointerup", up);
@@ -1556,8 +1593,8 @@ function start() {
           h("div", { class: "trim-readout" }, caption, big),
           trim,
           scale,
-          h("div", { class: "mp3-cut-times" }, fromLabel, toLabel),
-          h("p", { class: "trim-hint" }, "Lâche une poignée pour écouter à cet endroit, ou clique sur la piste."));
+          h("div", { class: "mp3-cut-times" }, h("label", {}, "Début", fromField), h("label", {}, "Fin", toField)),
+          h("p", { class: "trim-hint" }, "Glisse lentement pour être précis, ou écris le temps. Lâche une poignée pour écouter à cet endroit, ou clique sur la piste."));
         audio.onloadedmetadata = () => {
           if (dur || !Number.isFinite(audio.duration) || audio.duration < 2) return; // déjà connue, ou inconnue : le fichier part entier
           dur = to = audio.duration;
@@ -1594,10 +1631,12 @@ function start() {
         stopPreview = () => { cancelAnimationFrame(frame); audio.pause(); audio.removeAttribute("src"); audio.load(); URL.revokeObjectURL(src); };
       }
       let release = () => {};
+      const save = h("button", { type: "submit", class: "btn primary" }, action);
       const close = (v) => { stopPreview(); overlay.remove(); release(); resolve(v); };
       const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(null); } },
         h("form", { class: "modal-box mp3-box", onsubmit: (e) => {
           e.preventDefault();
+          if (save.disabled) return;
           if (!name.value.trim()) { missing.hidden = false; name.focus(); return; }
           close({ title: name.value.trim(), artist: who.value.trim(), album: disc.value.trim(), cover: picked, reset, cut: range() });
         } },
@@ -1610,8 +1649,7 @@ function start() {
           cut,
           note ? h("p", { class: "mp3-note" }, note) : null,
           h("div", { class: "modal-actions" },
-            h("button", { type: "button", class: "btn glass", onclick: () => close(null) }, "Annuler"),
-            h("button", { type: "submit", class: "btn primary" }, action))));
+            h("button", { type: "button", class: "btn glass", onclick: () => close(null) }, "Annuler"), save)));
       overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(null); } });
       document.body.append(overlay);
       release = trapFocus(overlay);
@@ -1644,17 +1682,21 @@ function start() {
     if (!r) return;
     toast("Envoi du MP3…");
     try {
-      const cover = r.cover ? new Uint8Array(await r.cover.arrayBuffer()) : new Uint8Array(0);
+      const chosen = r.cover ? new Uint8Array(await r.cover.arrayBuffer()) : new Uint8Array(0);
       const mp3 = new Uint8Array(await file.arrayBuffer());
       // Corps : taille de la pochette (4 octets), la pochette, puis le MP3 (octets bruts, sans conversion).
-      const body = new Uint8Array(4 + cover.length + mp3.length);
-      new DataView(body.buffer).setUint32(0, cover.length);
-      body.set(cover, 4);
-      body.set(mp3, 4 + cover.length);
-      await invoke("personal_upload", body, { headers: {
+      const body = new Uint8Array(4 + chosen.length + mp3.length);
+      new DataView(body.buffer).setUint32(0, chosen.length);
+      body.set(chosen, 4);
+      body.set(mp3, 4 + chosen.length);
+      const id = await invoke("personal_upload", body, { headers: {
         "x-title": encodeURIComponent(r.title), "x-artist": encodeURIComponent(r.artist), "x-album": encodeURIComponent(r.album),
         "x-file": encodeURIComponent(file.name),
         ...(r.cut ? { "x-start": String(r.cut.start) } : {}), ...(r.cut && r.cut.end != null ? { "x-end": String(r.cut.end) } : {}) } });
+      // Pochette gardée aussi sur cet ordinateur : elle s'affiche tout de suite, même si Deezer ne la reprend pas. Avant, le
+      // titre restait alors sans pochette.
+      const own = r.cover ?? (cover ? await squareJpeg(dataUrlToBlob(cover)) : null);
+      if (id < 0 && own) await coverSet(mp3CoverKey(id), await blobToDataUrl(own));
       toast(`« ${r.title} » importé`);
       refreshMp3Page(true);
     } catch (e) { toast(`Envoi impossible : ${friendly(e)}`); }

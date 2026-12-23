@@ -1076,7 +1076,8 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 
 /* MP3 importés : carte et en-tête (note de musique), fenêtre nom / artiste / pochette. */
 .art .mp3-art, .ph.mp3-art { background: linear-gradient(135deg, #3b9dff, var(--accent)); }
-.mp3-box { width: min(440px, calc(100% - 48px)); }
+/* Plus haute que la fenêtre de l'app : elle défile. Avant, « Importer » sortait de l'écran. */
+.mp3-box { width: min(440px, calc(100% - 48px)); max-height: calc(100vh - 24px); overflow-y: auto; }
 .mp3-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 .mp3-missing { margin: -8px 0 0; color: #ff6b81; font-size: 13px; }
 .mp3-cover { display: flex; align-items: center; gap: 14px; }
@@ -1093,6 +1094,8 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .trim-scale span { position: absolute; top: 0; left: clamp(14px, var(--x), calc(100% - 14px)); transform: translateX(-50%); white-space: nowrap; }
 .trim-hint { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .mp3-cut-times { display: flex; justify-content: space-between; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.mp3-cut-times label { display: flex; align-items: center; gap: 8px; }
+.modal-box .mp3-cut-times input { width: 84px; padding: 5px 8px; font-size: 13px; text-align: center; font-variant-numeric: tabular-nums; }
 /* Découpe façon iPhone : barres de la forme d'onde, partie gardée teintée dans un cadre de la couleur du thème, une poignée
    de chaque côté (chevron, grossie tant qu'elle est tenue). */
 .trim { position: relative; height: 64px; margin: 6px 14px; cursor: pointer; }
