@@ -13,7 +13,7 @@ A lightweight Deezer client for **Windows and macOS**: networking, audio and the
 interface is a thin layer of plain HTML, CSS and JavaScript, without any framework.
 
 > 💬 **Bugs and ideas**: open an [issue](https://github.com/Hippxrr/DeezerLite-Desktop/issues) (see [Contributing](#-contributing)).
-> Discord: `@chippooo.`
+> Discord: https://discord.gg/u6q8cavdVW
 >
 > 📱 **On iPhone**: see [DeezerLite](https://github.com/Hippxrr/DeezerLite).
 >
