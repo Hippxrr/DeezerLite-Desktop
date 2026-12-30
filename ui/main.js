@@ -4163,6 +4163,20 @@ function start() {
     try { localStorage.setItem("lyrics_sources", JSON.stringify({ order, off })); } catch { /* ignoré */ }
     lyricsFor = null; // titre en cours : redemandé dans le nouvel ordre à l'ouverture du lecteur
   }
+  // Décalage des paroles de LRCLIB, en millisecondes (négatif : plus tôt). La copie gardée reste telle quelle : le réglage
+  // changé vaut aussitôt, sans rien redemander.
+  let lrclibShift = -300;
+  try {
+    const saved = Number(localStorage.getItem("lrclib_shift") ?? -300);
+    if (Number.isInteger(saved)) lrclibShift = Math.max(-2000, Math.min(2000, saved));
+  } catch { /* ignoré */ }
+  function setLrclibShift(ms) {
+    lrclibShift = ms;
+    try { localStorage.setItem("lrclib_shift", String(ms)); } catch { /* ignoré */ }
+    lyricsFor = null; // titre en cours : ses lignes sont refaites à l'ouverture du lecteur
+  }
+  const shiftLyrics = (data) => (data?.synced && data.source === "lrclib"
+    ? { ...data, lines: data.lines.map((l) => ({ ...l, ms: Math.max(0, l.ms + lrclibShift) })) } : data);
   // Source choisie pour un titre (clic droit sur le bouton Paroles), tant que l'app reste ouverte.
   const lyricsChosen = new Map();
   const lyricsSources = (id) => (lyricsChosen.has(id) ? [lyricsChosen.get(id)] : lyricsOrder.filter((s) => !lyricsOff.includes(s)));
@@ -4270,7 +4284,7 @@ function start() {
       $("lyrics").replaceChildren(h("p", { class: "ly-note" }, "Impossible de charger les paroles. Vérifie ta connexion."));
       return;
     }
-    lyricsData = data;
+    lyricsData = shiftLyrics(data);
     renderLyrics();
     syncLyrics(currentPos()); // en pause aussi : avant, aucune ligne allumée jusqu'à la reprise
   }
@@ -4956,7 +4970,10 @@ function start() {
       ),
       setGroup("Paroles",
         // Glisser pour changer l'ordre, comme la file. Avant, Deezer toujours en premier et des choix « 2e source », « 3e source ».
-        ...lyricsOrder.map((s, i) => lyricsSourceRow(s, i, paint))),
+        ...lyricsOrder.map((s, i) => lyricsSourceRow(s, i, paint)),
+        lyricsOff.includes("lrclib") ? null : setRow("Décalage LRCLIB", null,
+          stepper(lrclibShift, -2000, 2000, 100, (v) => `${(v / 1000).toLocaleString("fr", { minimumFractionDigits: 1, signDisplay: "exceptZero" })} s`,
+            (v) => { setLrclibShift(v); paint(); }))),
       setGroup("Sortie",
         setRow("Périphérique", deviceDesc, device),
         IS_MAC ? setRow("Curseur de volume", volumeMode === "system" ? "Volume principal du Mac" : "Volume de l'application")
