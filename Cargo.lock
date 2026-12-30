@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "deezer-lite"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "dz-api",
  "dz-audio",
@@ -1182,7 +1182,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "dz-api"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "flate2",
  "futures-util",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "dz-audio"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "cpal",
  "rtrb",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "dz-core"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "dz-api",
  "dz-audio",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "dz-decrypt"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "blowfish",
  "dz-stream",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "dz-os"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "keyring",
  "objc2",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "dz-stream"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "dz-theme"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "notify",
  "notify-debouncer-mini",

@@ -1663,13 +1663,19 @@ async fn subscribe_progress(
             // Fenêtre cachée ou réduite (Mac : fermée avec la croix, elle n'est que cachée) : seulement les vrais
             // changements (pause, autre titre, saut), pas le rappel de chaque seconde. Avant, la page était réveillée chaque
             // seconde pendant des heures d'écoute en arrière-plan. Elle extrapole la position elle-même entre deux envois.
+            // Un rappel toutes les 30 s quand même : c'est en le recevant qu'elle enregistre la position. Avant, l'app quittée
+            // fenêtre cachée, un podcast reprenait là où la fenêtre avait été cachée.
             let hidden = app
                 .get_webview_window(&label)
                 .is_some_and(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false));
             if hidden {
                 if let Some((was_playing, dur, pos, at)) = last {
                     let expected = if was_playing { pos + at.elapsed().as_millis() as u64 } else { pos };
-                    if was_playing == msg.playing && dur == msg.duration_ms && msg.position_ms.abs_diff(expected) < 2000 {
+                    if was_playing == msg.playing
+                        && dur == msg.duration_ms
+                        && msg.position_ms.abs_diff(expected) < 2000
+                        && at.elapsed() < Duration::from_secs(30)
+                    {
                         continue;
                     }
                 }
@@ -2393,7 +2399,8 @@ fn main() {
             }
             // Windows, croix de la fenêtre principale : cachée au lieu d'être détruite, et détruite seulement après 5 min sans être
             // rouverte. Avant, la rouvrir depuis l'icône rechargeait toute l'interface (une seconde environ). La mémoire de
-            // la page est rendue au-delà de 5 min.
+            // la page est rendue au-delà de 5 min, une fois la musique en pause : c'est la page qui enregistre la file et la
+            // position. Avant, détruite pendant l'écoute, plus rien n'était enregistré.
             // Sans icône dans la zone de notification (elle n'a pas pu être créée) : la croix ferme l'app, comme avant. Cachée,
             // la fenêtre ne se rouvrait par rien, et la musique continuait 5 min sans fenêtre.
             if cfg!(not(target_os = "macos")) && window.label() == "main" && TRAY_OK.load(Ordering::Relaxed) {
@@ -2403,9 +2410,15 @@ fn main() {
                     let gen = MAIN_HIDES.fetch_add(1, Ordering::Relaxed) + 1;
                     let w = window.clone();
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(Duration::from_secs(300)).await;
-                        if MAIN_HIDES.load(Ordering::Relaxed) == gen && !w.is_visible().unwrap_or(true) {
-                            let _ = w.destroy();
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(300)).await;
+                            if MAIN_HIDES.load(Ordering::Relaxed) != gen || w.is_visible().unwrap_or(true) {
+                                return;
+                            }
+                            if !w.state::<AppState>().player.shared.playing.load(Ordering::Relaxed) {
+                                let _ = w.destroy();
+                                return;
+                            }
                         }
                     });
                 }

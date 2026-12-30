@@ -299,8 +299,11 @@ function start() {
       queueTracks = snap.queue; queueIndex = snap.index;
       flowOn = !!snap.flow; // fenêtre recréée pendant un Flow
       paintFlow();
-      if (snap.current) setTrack(snap.current);
-      else restoreLastSession(); // app relancée : la dernière écoute revient, en pause
+      if (snap.current) {
+        setTrack(snap.current);
+        // Avant, oubliée : la file enregistrée ensuite n'avait plus d'origine, et Flow s'arrêtait après une relance.
+        invoke("play_from").then((f) => { queueFrom = f ?? null; }).catch(() => {});
+      } else restoreLastSession(); // app relancée : la dernière écoute revient, en pause
       // Volume : celui du lecteur (50 % à chaque démarrage complet, puis le dernier choix tant que l'app reste lancée) ou celui du système en mode « lié ».
       paintVolume(Math.round(snap.volume * 100));
     }).catch(() => {});
@@ -1786,13 +1789,21 @@ function start() {
   // Change à chaque lecture demandée : l'échec d'une demande dépassée (Flow lent, puis un autre titre) n'affiche plus de
   // message pour une action abandonnée.
   let playAsk = 0;
+  // Flow ou mix demandé à Deezer, pas encore arrivé : ce qui joue en attendant est-il un Flow ? (`null` : rien d'attendu)
+  let flowBefore = null;
   function askPlay(cmd, args, then, failed) {
     const mine = ++playAsk;
-    const wasFlow = flowOn;
-    flowOn = cmd === "play_flow" || args?.from?.[0] === "flow"; // ou file du Flow reprise au lancement
+    const wasFlow = flowBefore ?? flowOn;
+    // Titre de la file : elle ne change pas, Flow non plus. Avant, il passait pour arrêté, et sa carte en relançait un nouveau.
+    flowOn = cmd === "queue_play" ? wasFlow : cmd === "play_flow" || args?.from?.[0] === "flow"; // ou file du Flow reprise au lancement
+    flowBefore = cmd === "play_flow" || cmd === "play_track_mix" ? wasFlow : null;
     paintFlow();
-    return invoke(cmd, args).then(then).catch((e) => {
+    return invoke(cmd, args).then((r) => {
+      if (mine === playAsk) flowBefore = null;
+      return then?.(r);
+    }).catch((e) => {
       if (mine !== playAsk) return;
+      flowBefore = null;
       flowOn = wasFlow; // lecture refusée : ce qui jouait continue
       paintFlow();
       if (failed) failed();
@@ -2238,7 +2249,12 @@ function start() {
     if (!current || pendingRestore) return play(tracks, index, from);
     const rest = tracks.slice(index).filter((t) => !unavailable(t));
     if (!rest.length) return Promise.resolve();
-    return resumeEpisodes(rest).then(() => invoke("continue_with", { tracks: rest, from })).then(() => toast(`Ensuite : ${rest[0].title}`)).catch(err);
+    const mine = ++playAsk; // un mix encore attendu est abandonné : son échec ne rallume plus la carte Flow
+    return resumeEpisodes(rest).then(() => invoke("continue_with", { tracks: rest, from })).then(() => {
+      // Le lecteur arrête Flow. Avant, sa carte restait allumée et mettait en pause au lieu de le relancer.
+      if (mine === playAsk) { flowOn = false; flowBefore = null; paintFlow(); }
+      toast(`Ensuite : ${rest[0].title}`);
+    }).catch(err);
   };
   const playWithMix = (t) => {
     pendingRestore = null;
@@ -3587,6 +3603,7 @@ function start() {
     // Même titre renvoyé avec ses infos complétées (artistes, pochette réparée) : ses paroles restent. Avant, elles
     // revenaient à « Chargement… » et remontaient en haut quelques secondes après le début (Flow, mixes).
     const sameTrack = current?.id === info.id && !!info.id;
+    if (!sameTrack) seekGuard = null; // saut dans le titre d'avant : son temps restait affiché 2 s sous le nouveau
     // Épisode de podcast quitté (fini ou remplacé) : sa position est gardée.
     // Et rendue au lecteur pour y revenir (« précédent », file, touches du clavier) : avant, il l'oubliait après le premier
     // départ, l'épisode repartait de zéro et sa position était remplacée 10 s plus tard.
@@ -3867,17 +3884,20 @@ function start() {
     const run = () => { queueSaveAsk = 0; saveLastQueue(); };
     queueSaveAsk = window.requestIdleCallback ? requestIdleCallback(run, { timeout: 2000 }) : setTimeout(run, 500);
   }
-  window.addEventListener("pagehide", () => { if (queueSaveAsk) saveLastQueue(); });
+  window.addEventListener("pagehide", () => { if (queueSaveAsk) saveLastQueue(); saveLastPos(true); });
   function saveLastQueue() {
     if (pendingRestore || !queueTracks.length) return;
     const from = Math.max(0, queueIndex - 100);
     try { localStorage.setItem("last_queue", JSON.stringify({ tracks: queueTracks.slice(from, from + 500), index: queueIndex - from, from: queueFrom })); } catch { /* ignoré */ }
   }
   function saveLastPos(force = false) {
-    // Toutes les 30 s au plus pendant la lecture (la fermeture et l'arrêt l'enregistrent tout de suite).
-    if (pendingRestore || !current || (!force && Date.now() - lastPosSaved < 30000)) return;
+    // Toutes les 30 s environ pendant la lecture (la pause, la fermeture et l'arrêt l'enregistrent tout de suite). 29 : fenêtre
+    // cachée, le rappel arrive toutes les 30 s, et un rien trop tôt il aurait été ignoré.
+    if (pendingRestore || !current || (!force && Date.now() - lastPosSaved < 29000)) return;
+    const ms = Math.round(currentPos());
+    if (force && !ms) return; // lecteur arrêté (touche Stop) : sa position est à zéro, celle déjà gardée reste
     lastPosSaved = Date.now();
-    try { localStorage.setItem("last_pos", JSON.stringify({ id: current.id, ms: Math.round(currentPos()) })); } catch { /* ignoré */ }
+    try { localStorage.setItem("last_pos", JSON.stringify({ id: current.id, ms })); } catch { /* ignoré */ }
   }
   function restoreLastSession() {
     if (!resumeOnLaunch) return;
@@ -3959,6 +3979,7 @@ function start() {
     if (anchor) anchor = { ...anchor, position_ms: currentPos(), sent_at_ms: Date.now(), playing: will };
     optimisticUntil = Date.now() + 500;
     setPlayIcon(will);
+    if (!will) saveLastPos(true); // la réponse du lecteur trouve déjà « en pause » ici : elle ne l'enregistrerait pas
     syncProgress();
     invoke(will ? "resume" : "pause").catch(err);
   }
@@ -4037,6 +4058,12 @@ function start() {
 
   function queueRow(t, i) {
     const clear = () => row.classList.remove("drop-above", "drop-below");
+    const over = (e) => {
+      if (qDrag === null) return;
+      e.preventDefault();
+      const r = row.getBoundingClientRect(), below = e.clientY > r.top + r.height / 2;
+      row.classList.toggle("drop-below", below); row.classList.toggle("drop-above", !below);
+    };
     const isCur = i === queueIndex;
     const row = h("div", { class: "q-row" + (isCur ? " current" : "") + (i < queueIndex ? " past" : ""), draggable: "true", "data-i": i,
       // Atteinte au clavier (Tab), lancée avec Entrée ou Espace comme une ligne de titre. Avant, seul « Retirer » l'était.
@@ -4048,12 +4075,9 @@ function start() {
       oncontextmenu: (e) => showMenu(e, trackMenu(t)),
       ondragstart: (e) => { qDrag = i; qDragId = t.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i)); row.classList.add("dragging"); },
       ondragend: () => { qDrag = null; row.classList.remove("dragging"); $("queue-list").querySelectorAll(".drop-above,.drop-below").forEach((r) => r.classList.remove("drop-above", "drop-below")); },
-      ondragover: (e) => {
-        if (qDrag === null) return;
-        e.preventDefault();
-        const r = row.getBoundingClientRect(), below = e.clientY > r.top + r.height / 2;
-        row.classList.toggle("drop-below", below); row.classList.toggle("drop-above", !below);
-      },
+      // Dès l'arrivée sur la ligne : lâché vite, avant le premier « dragover », le titre revenait à sa place.
+      ondragenter: over,
+      ondragover: over,
       ondragleave: clear,
       ondrop: (e) => {
         e.preventDefault();
@@ -4065,7 +4089,7 @@ function start() {
         if (to !== from) queueMove(from, to, id);
       } },
       iconEl("grip", "grip"),
-      h("img", { src: t.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
+      h("img", { src: trackCover(t) ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
       h("div", { style: "min-width:0" }, h("div", { class: t.explicit ? "qt with-xp" : "qt" }, h("span", {}, t.title), explicitMark(t)), h("div", { class: "qs" }, t.artist)),
       isCur ? h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused"), "aria-label": "En cours de lecture" }, h("i"), h("i"), h("i"))
         : h("span", { class: "qd" }, fmt(t.duration_s * 1000)));
@@ -4840,7 +4864,7 @@ function start() {
     grip.onkeydown = (e) => {
       const to = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : i;
       if (to === i) return;
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation(); // avant, le volume changeait aussi
       move(i, to);
       document.querySelector(`.src-row[data-src="${source}"] .grip`)?.focus();
     };
@@ -5470,7 +5494,7 @@ function start() {
       if (pendingRestore && !p.playing) return;
       const prev = anchor, expected = prev ? currentPos() : 0;
       anchor = p;
-      if (p.playing) saveLastPos();
+      if (p.playing || prev?.playing) saveLastPos(!p.playing); // à la pause, tout de suite
       // Épisode de podcast : sa position, gardée régulièrement et à la pause (pas après un saut : nouveau titre ou déplacement).
       if (isEpisode(current) && prev && Math.abs(p.position_ms - expected) < 5000) {
         episodeAt = { id: current.id, ms: p.position_ms, playing: p.playing, at: performance.now() };
@@ -5498,6 +5522,7 @@ function start() {
       // attendait Deezer (plus d'une seconde sur une connexion lente, jusqu'à l'échec sans réseau) et l'accueil se remplissait
       // ensuite. Fenêtre rouverte : la session est déjà là, rien à faire de plus.
       copy = uiReopened ? null : readStartupCopy();
+      const known = (localStorage.getItem("account_ids") ?? "[]") !== "[]"; // un compte était ouvert (effacé à la déconnexion) : sa session perdue est expliquée
       if (copy && !(await invoke("arm_saved_login").catch(() => false))) copy = null;
       if (copy) {
         recoSections = copy.home;
@@ -5507,7 +5532,7 @@ function start() {
       }
       const info = await invoke("auto_login");
       await coversReady; // pochettes choisies ici : prêtes avant le premier affichage
-      if (!info) { clearStartupCopy(); showLogin(); }
+      if (!info) { clearStartupCopy(); showLogin(known ? "Session expirée : reconnecte-toi." : ""); }
       else if (!copy || info.user_id !== copy.user) showApp(info);
       else { sessionInfo = info; sessionCheck = ""; } // déjà affichée sur sa copie : rien à refaire
     }

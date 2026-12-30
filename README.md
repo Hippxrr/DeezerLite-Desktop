@@ -2,7 +2,7 @@
 
 # 🎧 Deezer Lite · Desktop
 
-![Version](https://img.shields.io/badge/version-3.1.0-a238ff)
+![Version](https://img.shields.io/badge/version-3.1.1-a238ff)
 ![Windows](https://img.shields.io/badge/Windows-WebView2-0078D4)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri&logoColor=white)
@@ -32,7 +32,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) (recommended), or [build it yourself](#-building) (newest code, may have bugs) |
 | **Install** | Windows installer or macOS `.dmg`. Neither is signed: see [Install](#-install) for the first launch |
 | **Language** | French only for now |
-| **Version** | 3.1.0, the same on both systems |
+| **Version** | 3.1.1, the same on both systems |
 | **Identifier** | `dev.local.deezerlite` |
 | **Built with** | Rust, Tauri 2, HTML, CSS and JavaScript |
 
@@ -105,6 +105,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Stats since the beginning**: every listen Deezer has kept. The app requests your data file from Deezer, fetches it once it is
   ready (often several days), or imports the one received by email, then works everything out on your computer: listening time,
   rankings, habits by hour, day and month, record day and longest streak.
+- **Explicit content**: an option (off by default) shows an "E" on explicit tracks, like in Deezer.
 - **Podcasts** (off by default): episodes resume where you stopped, with -15 s / +30 s buttons.
 
 ### Player
@@ -119,7 +120,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Media keys and system media controls**.
 - **Tray icon** on Windows, **menu bar icon** on macOS, with a small player.
 - **Keeps playing with the window closed**: the app stays in the tray or the menu bar. On Windows, the interface is also removed
-  from memory after 5 minutes.
+  from memory after 5 minutes, once the music is paused.
 - **Keyboard**: space to play or pause, left and right arrows to move by 10 s, up and down for the volume, Esc to go back.
 - **macOS only**: playback and volume in the menu bar, with their shortcuts, and ⌃⌘F for full screen (F11 on Windows).
 - **Windows only**: a warning when Bluetooth headphones fall back to phone quality, and which app caused it when Windows knows.
@@ -347,7 +348,7 @@ themselves when there is no output.
 
 ### Versioning
 
-The version is **3.1.0**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
+The version is **3.1.1**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
 
 Pushing an annotated `vX.Y.Z` tag that matches it builds both apps, then publishes them together as a release with the tag's
 message as its notes (`git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt`). A regular push never publishes anything.
