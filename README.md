@@ -13,7 +13,7 @@ A lightweight Deezer client for **Windows and macOS**: networking, audio and the
 interface is a thin layer of plain HTML, CSS and JavaScript, without any framework.
 
 <p align="center">
-  <a href="https://discord.gg/KF9cdu52N5"><img src="https://img.shields.io/badge/Join_our_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a><br>
+  <a href="https://discord.gg/fusjNAugST"><img src="https://img.shields.io/badge/Join_our_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a><br>
   Found a bug? <b>Don't hesitate to tell us!</b>
 </p>
 
