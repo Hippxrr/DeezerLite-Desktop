@@ -12,8 +12,12 @@
 A lightweight Deezer client for **Windows and macOS**: networking, audio and the play queue run in **Rust**, and the
 interface is a thin layer of plain HTML, CSS and JavaScript, without any framework.
 
-> 💬 **Bugs and ideas**: open an [issue](https://github.com/Hippxrr/DeezerLite-Desktop/issues) (see [Contributing](#-contributing)).
-> Discord: https://discord.gg/u6q8cavdVW
+<p align="center">
+  <a href="https://discord.gg/u6q8cavdVW"><img src="https://img.shields.io/badge/Join_our_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord"></a><br>
+  Got a question, an idea or a bug? <b>Feel free to drop by!</b>
+</p>
+
+> 🐛 **Bugs and ideas**: open an [issue](https://github.com/Hippxrr/DeezerLite-Desktop/issues) (see [Contributing](#-contributing)).
 >
 > 📱 **On iPhone**: see [DeezerLite](https://github.com/Hippxrr/DeezerLite).
 >
