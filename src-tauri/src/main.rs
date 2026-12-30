@@ -429,9 +429,9 @@ fn mic_apps() -> Vec<String> {
     Vec::new()
 }
 
-/// Paroles d'un titre, de la première source de `sources` qui en a : « deezer » puis celles de secours, dans l'ordre du réglage,
+/// Paroles d'un titre, de la première source de `sources` qui en a : celles allumées, dans l'ordre du réglage,
 /// ou la seule choisie pour ce titre. Une erreur de Deezer, ou de la source choisie, reste une erreur (l'interface ne la garde pas
-/// comme « pas de paroles »). En secours, une source injoignable passe à la suivante ; si aucune n'en a, c'est une erreur aussi :
+/// comme « pas de paroles »). LRCLIB ou Genius injoignable : on passe à la suivante ; si aucune n'en a, c'est une erreur aussi :
 /// avant, une coupure à ce moment-là passait pour « pas de paroles » pendant 30 min.
 #[tauri::command]
 async fn lyrics(state: State<'_, AppState>, id: i64, sources: Vec<String>, query: dz_api::LyricsQuery, duration: u64) -> Result<Option<dz_api::Lyrics>, IpcError> {
@@ -575,7 +575,7 @@ async fn personal_update(state: State<'_, AppState>, id: i64, title: String, art
 
 /// Supprime un MP3 importé du compte, et d'abord des titres aimés et des playlists où il est.
 #[tauri::command]
-async fn personal_delete(state: State<'_, AppState>, id: i64) -> Result<Vec<u64>, IpcError> {
+async fn personal_delete(state: State<'_, AppState>, id: i64) -> Result<bool, IpcError> {
     Ok(state.api.delete_personal_song_everywhere(id).await?)
 }
 

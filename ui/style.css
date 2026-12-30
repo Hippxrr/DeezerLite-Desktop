@@ -453,6 +453,11 @@ html[data-theme="encre"] #ambient { background: repeating-linear-gradient(135deg
 .set-row { display: flex; align-items: center; justify-content: space-between; gap: 28px; padding: 18px 22px; }
 .set-row + .set-row { border-top: 1px solid var(--line); }
 .set-row.wide { flex-direction: column; align-items: stretch; gap: 14px; }
+/* Réglages > Son > Paroles : sources à glisser dans l'ordre voulu */
+.set-row.src-row { position: relative; flex-direction: row; align-items: center; gap: 14px; padding: 12px 22px; cursor: grab; }
+.src-row .set-text { max-width: none; }
+.src-row .grip { flex: none; display: grid; place-items: center; width: 20px; height: 24px; border-radius: 6px; color: var(--muted); font-size: 16px; }
+.src-row.dragging { opacity: .35; }
 .set-text { min-width: 0; flex: 1; max-width: 460px; }
 .set-row.wide .set-text { max-width: none; }
 .set-title { font-weight: 650; font-size: 15px; }
@@ -571,9 +576,9 @@ button.fp-btn:hover, .fp-vol:hover { transform: scale(1.08); opacity: 1; }
 .q-row .grip { position: absolute; left: -2px; top: 50%; margin-top: -8px; width: 14px; height: 16px; color: var(--muted); opacity: 0; cursor: grab; font-size: 14px; }
 .q-row:hover .grip { opacity: .7; }
 .q-row.dragging { opacity: .35; }
-.q-row.drop-above::before, .q-row.drop-below::after { content: ""; position: absolute; left: 10px; right: 10px; height: 3px; border-radius: 3px; background: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, .45); }
-.q-row.drop-above::before { top: -2px; }
-.q-row.drop-below::after { bottom: -2px; }
+:is(.q-row, .src-row).drop-above::before, :is(.q-row, .src-row).drop-below::after { content: ""; position: absolute; left: 10px; right: 10px; height: 3px; border-radius: 3px; background: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, .45); }
+:is(.q-row, .src-row).drop-above::before { top: -2px; }
+:is(.q-row, .src-row).drop-below::after { bottom: -2px; }
 .q-empty { color: var(--muted); text-align: center; padding: 28px 20px; font-size: 14px; }
 /* Égaliseur animé du titre en cours */
 .eq { display: inline-flex; align-items: flex-end; gap: 3px; height: 16px; padding-right: 6px; }

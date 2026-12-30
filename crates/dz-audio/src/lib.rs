@@ -79,6 +79,9 @@ pub struct Shared {
     pub loop_current: AtomicBool,
     /// Saut vers le suivant préparé demandé, pas encore traité par le moteur (voir `Engine::skip_next`).
     skip_asked: AtomicBool,
+    /// Titre demandé pas encore obtenu de Deezer : une reprise ne relance pas l'ancien, en pause (voir `PlayerHandle::resume`
+    /// dans dz-core).
+    pub preparing: AtomicBool,
     pub position_ms: AtomicU64,
     pub duration_ms: AtomicU64,
     pub playing: AtomicBool,
@@ -115,6 +118,7 @@ impl Default for Shared {
             idle: AtomicBool::new(false),
             loop_current: AtomicBool::new(false),
             skip_asked: AtomicBool::new(false),
+            preparing: AtomicBool::new(false),
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             playing: AtomicBool::new(false),
@@ -1545,6 +1549,9 @@ impl Worker {
                 if id != self.shared.current_id.load(Ordering::Relaxed) {
                     self.shared.position_ms.store(0, Ordering::Relaxed);
                 }
+                // Lecture demandée : la pause d'avant est finie, même si l'ouverture échoue. Avant, elle restait notée, et la nouvelle
+                // tentative annoncée n'arrivait jamais. Une pause demandée pendant l'ouverture, elle, est notée après.
+                self.shared.paused.store(false, Ordering::Relaxed);
                 match open_track(Pending { id, src, ext, can_fade: Box::new(|| true) }, rate, ch) {
                     Ok(t) => {
                         self.start_track(t, 0);

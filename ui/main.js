@@ -253,7 +253,22 @@ function start() {
     document.documentElement.dataset.layout = layout || "normal";
   }
 
+  // Profils vus sur le compte connecté, gardés pour reconnaître un autre compte (session expirée, app relancée, puis connexion
+  // avec un autre) : rien de l'ancien ne reste. Avant, le nouveau voyait ses épinglés, ses recherches et sa dernière écoute.
+  function noteAccount(ids) {
+    let known = [];
+    try { known = JSON.parse(localStorage.getItem("account_ids") || "[]"); } catch { /* illisible : comme la première fois */ }
+    if (known.length && !ids.some((id) => known.includes(id))) {
+      known = [];
+      pendingRestore = null;
+      try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
+      forgetAccountLocalData();
+    }
+    try { localStorage.setItem("account_ids", JSON.stringify([...new Set([...known, ...ids])])); } catch { /* ignoré */ }
+  }
+
   function showApp(info) {
+    noteAccount([info.user_id]);
     // Autre compte qu'avant (session expirée, puis nouvelle connexion) : rien de l'ancien compte ne reste.
     if (sessionInfo && sessionInfo.user_id !== info.user_id) {
       profileGen++; liked.clear(); forgetPlaylists(); recoSections = null; recentCache = null; profiles = []; profilesKnown = false;
@@ -363,6 +378,7 @@ function start() {
   async function loadProfiles() {
     try { profiles = await invoke("profiles"); } catch { return; } // hors ligne : rien à proposer
     profilesKnown = true;
+    noteAccount(profiles.map((p) => p.id));
     // Réglages ouverts : la rubrique Session montre aussitôt le profil.
     const top = stack[stack.length - 1];
     if (top && top.view === "settings" && document.getElementById("settings")) go("settings", top.params, false);
@@ -385,6 +401,7 @@ function start() {
     try {
       if (isEpisode(current)) noteEpisode(current, episodePos(current), true); // l'épisode en cours reste à l'ancien profil
       sessionInfo = await invoke("switch_profile", { id: p.id });
+      noteAccount(profiles.map((q) => q.id)); // un profil créé depuis le lancement en fait partie
       profileGen++;
       loadEpisodeProgress();
       saveProfileId(p.id);
@@ -1317,7 +1334,13 @@ function start() {
           } },
           ...(pls.length ? [{ sep: true }] : []),
           ...pls.map((p) => ({ label: p.title, onclick: async () => {
-            try { await invoke("playlist_add", { playlistId: p.id, trackId: t.id }); toast(`Ajouté à « ${p.title} »`); }
+            try {
+              await invoke("playlist_add", { playlistId: p.id, trackId: t.id });
+              toast(`Ajouté à « ${p.title} »`);
+              // Sa page est ouverte : relue. Avant, le titre y manquait jusqu'à la visite suivante.
+              const top = stack[stack.length - 1];
+              if (top?.view === "collection" && top.params.kind === "playlist" && top.params.id === p.id) redraw(top.view, top.params);
+            }
             catch (e) { err(e); }
           } })),
         ];
@@ -1735,13 +1758,14 @@ function start() {
     deletingMp3.add(t.id);
     toast("Suppression du MP3…");
     try {
-      await invoke("personal_delete", { id: t.id });
+      const everywhere = await invoke("personal_delete", { id: t.id });
       coverSet(mp3CoverKey(t.id), null);
       // Plus aimé : le cœur s'éteint partout (et une liste des titres aimés en retard ne le rallume pas).
       noteLikeEdit(t.id);
       if (liked.has(t.id)) { liked.delete(t.id); refreshHearts(); }
       if (lovedPage && alive(lovedPage.token)) lovedPage.drop(t.id);
-      toast("MP3 supprimé");
+      // Avant, un retrait raté restait caché derrière « MP3 supprimé ».
+      toast(everywhere ? "MP3 supprimé" : "MP3 supprimé, mais peut-être encore dans une playlist ou tes titres aimés.");
       return true;
     } catch (e) { err(e); return false; } finally { deletingMp3.delete(t.id); }
   }
@@ -2218,7 +2242,9 @@ function start() {
   };
   const playWithMix = (t) => {
     pendingRestore = null;
-    return askPlay("play_queue", { tracks: [t], index: 0 }, () => invoke("follow_with_mix", { id: t.id }).catch(() => {}));
+    // Épisode de podcast : il reprend où il en était, sans mix. Avant, relancé d'ici, il repartait de zéro et sa position était perdue.
+    const mix = isEpisode(t) ? undefined : () => invoke("follow_with_mix", { id: t.id }).catch(() => {});
+    return resumeEpisodes([t]).then(() => askPlay("play_queue", { tracks: [t], index: 0 }, mix));
   };
   const shuffled = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; };
 
@@ -2567,11 +2593,15 @@ function start() {
     const from = ["podcast", p.id];
     const follow = h("button", {});
     const paintFollow = () => { follow.className = "btn " + (following ? "glass" : "primary"); follow.textContent = following ? "✓  Suivi" : "＋  Suivre"; };
+    let changing = false; // un envoi à la fois : avant, deux clics rapides sans réseau laissaient « Suivi » à tort
     follow.onclick = async () => {
+      if (changing) return;
+      changing = true;
       const on = !following;
       following = on; paintFollow();
       try { await invoke("set_podcast_favorite", { id: p.id, on }); toast(on ? "Podcast suivi" : "Podcast retiré"); }
       catch (e) { following = !on; paintFollow(); err(e); }
+      finally { changing = false; }
     };
     paintFollow();
     const list = h("div", { class: "tracks", role: "list" });
@@ -4112,23 +4142,30 @@ function start() {
   } catch { /* ignoré */ }
   const lyricsCache = new Map();
   const LYRICS_NAMES = { deezer: "Deezer", lrclib: "LRCLIB", genius: "Genius" };
-  // Sources de secours pour les titres sans paroles chez Deezer, dans l'ordre (Réglages > Son). Au départ LRCLIB (souvent
-  // synchronisées), puis Genius ; Genius éteint avant l'arrivée de LRCLIB : toujours aucune.
-  let lyricsBackups = ["lrclib", "genius"];
+  // Toutes les sources, dans l'ordre choisi, et celles éteintes (Réglages > Son). Au départ, Deezer seul est allumé.
+  // « lyrics_backups » : réglage d'avant (« 2e source », « 3e source »), repris s'il avait été touché.
+  let lyricsOrder = Object.keys(LYRICS_NAMES), lyricsOff = ["lrclib", "genius"];
   try {
-    const saved = JSON.parse(localStorage.getItem("lyrics_backups") ?? "null");
-    if (Array.isArray(saved)) lyricsBackups = saved.filter((s) => s === "lrclib" || s === "genius");
-    else if (localStorage.getItem("lyrics_fallback") === "0") lyricsBackups = [];
+    const known = (l) => [...new Set(l)].filter((s) => Object.hasOwn(LYRICS_NAMES, s));
+    const saved = JSON.parse(localStorage.getItem("lyrics_sources") ?? "null");
+    const before = JSON.parse(localStorage.getItem("lyrics_backups") ?? "null");
+    if (Array.isArray(saved?.order) && Array.isArray(saved.off)) {
+      lyricsOrder = known([...saved.order, ...lyricsOrder]);
+      lyricsOff = known(saved.off);
+    } else if (Array.isArray(before)) {
+      lyricsOrder = known(["deezer", ...before, ...lyricsOrder]);
+      lyricsOff = lyricsOff.filter((s) => !before.includes(s));
+    }
   } catch { /* ignoré */ }
-  function setLyricsBackups(list) {
-    lyricsBackups = list;
-    try { localStorage.setItem("lyrics_backups", JSON.stringify(list)); } catch { /* ignoré */ }
+  function setLyricsSources(order, off) {
+    lyricsOrder = order;
+    lyricsOff = off;
+    try { localStorage.setItem("lyrics_sources", JSON.stringify({ order, off })); } catch { /* ignoré */ }
     lyricsFor = null; // titre en cours : redemandé dans le nouvel ordre à l'ouverture du lecteur
   }
   // Source choisie pour un titre (clic droit sur le bouton Paroles), tant que l'app reste ouverte.
   const lyricsChosen = new Map();
-  const lyricsSources = (id) => (lyricsChosen.has(id) ? [lyricsChosen.get(id)] : ["deezer", ...lyricsBackups]);
-  const otherLyrics = (source) => (source === "lrclib" ? "genius" : "lrclib");
+  const lyricsSources = (id) => (lyricsChosen.has(id) ? [lyricsChosen.get(id)] : lyricsOrder.filter((s) => !lyricsOff.includes(s)));
   // Paroles gardées par titre et par sources : changer de source n'affiche jamais celles de l'autre.
   const lyricsKey = (id) => `${id}|${lyricsSources(id)}`;
   // Lignes affichées, sans les mentions au-dessus (voir `syncLyrics`).
@@ -4188,7 +4225,7 @@ function start() {
     if (!lyricsData || !lyricsData.lines.length) {
       const names = lyricsSources(lyricsFor).map((s) => LYRICS_NAMES[s]);
       const last = names.pop();
-      el.replaceChildren(h("p", { class: "ly-note" }, `Pas de paroles sur ${names.length ? `${names.join(", ")} ni ` : ""}${last}.`));
+      el.replaceChildren(h("p", { class: "ly-note" }, last ? `Pas de paroles sur ${names.length ? `${names.join(", ")} ni ` : ""}${last}.` : "Toutes les sources de paroles sont désactivées."));
       return;
     }
     const synced = lyricsSynced();
@@ -4217,7 +4254,7 @@ function start() {
     let failed = false;
     let data = hit && (hit.data || Date.now() - hit.at < 30 * 60 * 1000) ? hit.data : undefined;
     if (data === undefined) {
-      // Titre et artiste envoyés à LRCLIB et Genius seulement si Deezer n'a rien, ou si l'un d'eux est choisi. La durée, qui
+      // Titre et artiste envoyés à LRCLIB et Genius seulement s'ils sont allumés (ou choisis pour ce titre). La durée, qui
       // sert à trouver la bonne version, n'est pas envoyée.
       const t = current;
       const ask = { id, sources: lyricsSources(id), query: { title: t.title || "", artist: t.artist || "" }, duration: Math.round(t.duration_s || 0) };
@@ -4241,7 +4278,7 @@ function start() {
   function lyricsMenu(e) {
     if (!current) { e.preventDefault(); return; }
     const id = current.id;
-    const shown = lyricsChosen.get(id) ?? (lyricsFor === id ? lyricsData?.source : null) ?? "deezer";
+    const shown = lyricsChosen.get(id) ?? (lyricsFor === id ? lyricsData?.source : null) ?? lyricsSources(id)[0] ?? "deezer";
     showMenu(e, [{ note: "Paroles" }, ...Object.entries(LYRICS_NAMES).map(([source, name]) => ({
       label: h("span", { class: "ctx-radio" }, h("span", { class: "ctx-check", "aria-hidden": "true" }, shown === source ? "✓" : ""), name),
       onclick: () => {
@@ -4769,6 +4806,57 @@ function start() {
     ];
   }
 
+  // Source de paroles : poignée (ou flèches haut / bas du clavier) pour l'ordre, interrupteur pour l'allumer.
+  let srcDrag = null;
+  function lyricsSourceRow(source, i, paint) {
+    const name = LYRICS_NAMES[source], on = !lyricsOff.includes(source);
+    const move = (from, to) => {
+      if (to === from || to < 0 || to >= lyricsOrder.length) return;
+      const order = [...lyricsOrder];
+      order.splice(to, 0, ...order.splice(from, 1));
+      setLyricsSources(order, lyricsOff);
+      paint();
+    };
+    const row = setRow(name, null, h("button", { class: "switch", role: "switch", "aria-checked": String(on), "aria-label": name,
+      onclick: () => { setLyricsSources(lyricsOrder, on ? [...lyricsOff, source] : lyricsOff.filter((s) => s !== source)); paint(); } }));
+    const grip = iconEl("grip", "grip");
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "button");
+    grip.setAttribute("aria-label", `Déplacer ${name}`);
+    grip.onkeydown = (e) => {
+      const to = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : i;
+      if (to === i) return;
+      e.preventDefault();
+      move(i, to);
+      document.querySelector(`.src-row[data-src="${source}"] .grip`)?.focus();
+    };
+    row.prepend(grip);
+    row.classList.add("src-row");
+    row.dataset.src = source;
+    row.draggable = true;
+    const below = (e) => { const r = row.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+    const clear = () => row.classList.remove("drop-above", "drop-below");
+    row.ondragstart = (e) => { srcDrag = i; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", name); row.classList.add("dragging"); };
+    row.ondragend = () => { srcDrag = null; row.classList.remove("dragging"); };
+    // Dès l'arrivée sur la ligne : lâchée vite, avant le premier « dragover », la source revenait à sa place.
+    row.ondragenter = row.ondragover = (e) => {
+      if (srcDrag === null) return;
+      e.preventDefault();
+      const b = below(e);
+      row.classList.toggle("drop-below", b); row.classList.toggle("drop-above", !b);
+    };
+    row.ondragleave = clear;
+    row.ondrop = (e) => {
+      if (srcDrag === null) return;
+      e.preventDefault();
+      const from = srcDrag, to = i + (below(e) ? 1 : 0);
+      srcDrag = null;
+      clear();
+      move(from, from < to ? to - 1 : to);
+    };
+    return row;
+  }
+
   function audioTab(paint) {
     if (deviceList === null && !deviceLoading) {
       deviceLoading = true;
@@ -4838,7 +4926,7 @@ function start() {
               try { localStorage.setItem("resume_on_launch", resumeOnLaunch ? "1" : "0"); } catch { /* ignoré */ }
               paint();
             } })),
-        setRow("Podcasts", "Dans la recherche, l'accueil et la Bibliothèque",
+        setRow("Podcasts", null,
           h("button", { class: "switch", role: "switch", "aria-checked": String(podcastsOn), "aria-label": "Podcasts",
             onclick: () => {
               podcastsOn = !podcastsOn;
@@ -4848,7 +4936,7 @@ function start() {
               paintReco();
               paint();
             } })),
-        setRow("Contenu explicite", "Sur les titres, les albums et les lecteurs, comme dans Deezer",
+        setRow("Contenu explicite", null,
           h("button", { class: "switch", role: "switch", "aria-checked": String(explicitOn), "aria-label": "Contenu explicite",
             onclick: () => {
               explicitOn = !explicitOn;
@@ -4867,19 +4955,8 @@ function start() {
             } })),
       ),
       setGroup("Paroles",
-        // Deezer d'abord, toujours ; les autres seulement s'il n'a rien. Avant, un interrupteur pour Genius seul.
-        setRow("1re source", "Deezer"),
-        // L'autre source passe en 3e, s'il y en avait une.
-        setRow("2e source", "LRCLIB et Genius reçoivent le titre et l'artiste",
-          radios("2e source", [["lrclib", "LRCLIB"], ["genius", "Genius"], ["", "Aucune"]], (s) => s === (lyricsBackups[0] ?? ""), (s) => {
-            setLyricsBackups(!s ? [] : lyricsBackups.length > 1 ? [s, otherLyrics(s)] : [s]);
-            paint();
-          })),
-        lyricsBackups.length ? setRow("3e source", null,
-          radios("3e source", [[otherLyrics(lyricsBackups[0]), LYRICS_NAMES[otherLyrics(lyricsBackups[0])]], ["", "Aucune"]], (s) => s === (lyricsBackups[1] ?? ""), (s) => {
-            setLyricsBackups([lyricsBackups[0], ...(s ? [s] : [])]);
-            paint();
-          })) : null),
+        // Glisser pour changer l'ordre, comme la file. Avant, Deezer toujours en premier et des choix « 2e source », « 3e source ».
+        ...lyricsOrder.map((s, i) => lyricsSourceRow(s, i, paint))),
       setGroup("Sortie",
         setRow("Périphérique", deviceDesc, device),
         IS_MAC ? setRow("Curseur de volume", volumeMode === "system" ? "Volume principal du Mac" : "Volume de l'application")
@@ -5256,7 +5333,7 @@ function start() {
     try {
       for (const k of Object.keys(localStorage)) {
         // `cover_sent:` : marques « envoyée à Deezer » des versions d'avant (plus écrites), effacées aussi.
-        if (["home_items_v3", "search_history", "loved_title", "mp3_title"].includes(k) || k.startsWith("episode_progress") || k.startsWith("lib_order:") || k.startsWith("cover_sent:")) {
+        if (["home_items_v3", "search_history", "loved_title", "mp3_title", "account_ids"].includes(k) || k.startsWith("episode_progress") || k.startsWith("lib_order:") || k.startsWith("cover_sent:")) {
           localStorage.removeItem(k);
         }
       }

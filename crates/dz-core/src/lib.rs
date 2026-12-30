@@ -250,7 +250,10 @@ impl PlayerHandle {
     }
 
     pub fn resume(&self) -> Result<(), PlayerError> {
-        self.shared.paused.store(false, Ordering::Relaxed);
+        // Titre demandé pendant la pause, pas encore obtenu : l'ancien reste muet en attendant. Avant, on en entendait un bout.
+        if !self.shared.preparing.load(Ordering::Relaxed) {
+            self.shared.paused.store(false, Ordering::Relaxed);
+        }
         // Moteur vide (file terminée, titre en échec) : « en lecture » seulement une fois le titre relancé.
         if self.shared.current_id.load(Ordering::Relaxed) != 0 && !self.shared.idle.load(Ordering::Relaxed) {
             self.shared.playing.store(true, Ordering::Relaxed);
@@ -279,9 +282,9 @@ pub fn spawn_player(
     let handle = PlayerHandle { tx, shared: engine.shared.clone(), changed: changed.clone(), snapshot: snapshot.clone() };
 
     let actor = Actor {
-        cmd_tx, flow: false, flow_fetching: false,
+        cmd_tx, flow: false, flow_fetching: false, flow_retry: None,
         api, decryptors, engine, events, changed, snap: snapshot,
-        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, cut_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
+        quality: Quality::Flac, shuffle: false, repeat: RepeatMode::Off, original: Vec::new(), rng: seed(), prefetched_idx: None, retries: 0, recover_at: None, cut_at: 0, unreadable: 0, loaded_at: 0, prefetch_after: None, queue: Vec::new(), index: 0, infos: HashMap::new(), prefetched: None, enriched: std::collections::HashSet::new(), ahead_asked: std::collections::HashSet::new(), covers_checked: std::collections::HashSet::new(),
         skipped: 0,
         formats: HashMap::new(), listens: listens::Tracker::load(), listen_waiters: Vec::new(), restart: false, reload_id: None, loading: None, opening: None, resume_at: HashMap::new(), streams: Vec::new(),
         context: None, added: std::collections::HashSet::new(),
@@ -296,6 +299,8 @@ struct Actor {
     /// Flow en cours : la file est complétée automatiquement avant la fin.
     flow: bool,
     flow_fetching: bool,
+    /// Suite de Flow pas reçue : quand la redemander.
+    flow_retry: Option<Instant>,
     api: Arc<DeezerClient>,
     decryptors: Option<DecryptorFactory>,
     engine: Engine,
@@ -314,6 +319,10 @@ struct Actor {
     recover_at: Option<Instant>,
     /// Position (ms) de la dernière coupure du titre en cours.
     cut_at: u64,
+    /// Titres impossibles à ouvrir passés à la suite (voir `EngineEvent::Error`).
+    unreadable: usize,
+    /// Position (ms) du moteur quand le dernier titre lui a été confié (voir `PlayerCmd::Quality`).
+    loaded_at: u64,
     /// Préparation du titre suivant ratée faute de réseau : pas retentée avant cet instant.
     prefetch_after: Option<Instant>,
     queue: Vec<i64>,
@@ -412,6 +421,25 @@ async fn race(
 /// Réveil de la boucle du lecteur en pause ou à l'arrêt : en pratique jamais (une commande ou un événement arrive avant).
 const IDLE_TICK_S: u64 = 24 * 3600;
 
+/// Suite de Flow pas reçue : redemandée après ce délai (voir `Actor::flow_retry`).
+const FLOW_RETRY: Duration = Duration::from_secs(15);
+
+/// Titre demandé à Deezer : noté jusqu'à sa réponse, même abandonné en route (voir `Shared::preparing`).
+struct Preparing(Arc<Shared>);
+
+impl Preparing {
+    fn start(shared: &Arc<Shared>) -> Self {
+        shared.preparing.store(true, Ordering::Relaxed);
+        Self(shared.clone())
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        self.0.preparing.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<PlayerCmd>, mut erx: mpsc::UnboundedReceiver<EngineEvent>) {
         // Préchargement du titre suivant et reprise après coupure : vérifiés chaque seconde pendant la lecture. En pause
@@ -461,6 +489,9 @@ impl Actor {
                     let replaced = race(self.maybe_recover(), &mut rx, &mut waiting).await;
                     if !self.after_race(replaced, waiting, &mut rx).await {
                         return;
+                    }
+                    if self.flow_retry.is_some_and(|at| Instant::now() >= at) {
+                        self.top_up_flow();
                     }
                     // Préparation du titre suivant (réseau, parfois lente) : une commande qui arrive pendant ce temps
                     // (suivant, saut, pause…) passe avant. La préparation est abandonnée et refaite au tour suivant.
@@ -674,6 +705,9 @@ impl Actor {
     }
 
     async fn on_cmd(&mut self, cmd: PlayerCmd) {
+        if supersedes(&cmd) || matches!(cmd, PlayerCmd::Resume) {
+            self.unreadable = 0; // demande de l'utilisateur : les titres illisibles d'avant ne comptent plus
+        }
         match cmd {
             PlayerCmd::PlayFlow { tracks, context } => {
                 if tracks.is_empty() {
@@ -726,12 +760,14 @@ impl Actor {
             }
             PlayerCmd::FlowMore { tracks } => {
                 self.flow_fetching = false;
-                if !self.flow || tracks.is_empty() {
+                if !self.flow {
                     return;
                 }
                 // Sans doublon avec ce qui est déjà dans la file.
                 let fresh: Vec<TrackInfo> = tracks.into_iter().filter(|t| !self.queue.contains(&t.id)).collect();
                 if fresh.is_empty() {
+                    // Rien reçu (réseau) : redemandé pendant ce titre. Avant, seulement au titre suivant : sur le dernier, Flow s'arrêtait.
+                    self.flow_retry = Some(Instant::now() + FLOW_RETRY);
                     return;
                 }
                 let ids: Vec<i64> = fresh.iter().map(|t| t.id).collect();
@@ -927,16 +963,18 @@ impl Actor {
                 // Titre Deezer qui joue : rechargé dans la nouvelle qualité, à la même position. En pause, il n'est pas
                 // rechargé (le rechargement relançait la musique toute seule) : la qualité vaut à partir du titre suivant.
                 let paused = self.engine.shared.paused.load(Ordering::Relaxed);
+                // Ni un épisode ni un MP3 importé : une seule qualité, ils étaient rechargés pour rien.
                 let playing_deezer = !paused && self
                     .queue
                     .get(self.index)
-                    .is_some_and(|&id| self.engine.shared.current_id.load(Ordering::Relaxed) == id);
+                    .is_some_and(|&id| id > 0 && !dz_api::is_episode(id) && self.engine.shared.current_id.load(Ordering::Relaxed) == id);
                 if playing_deezer {
-                    let pos = self.engine.shared.position_ms.load(Ordering::Relaxed);
                     self.reload_id = self.queue.get(self.index).copied();
                     self.play_current().await;
-                    if pos > 1000 && self.reload_id.is_some() {
-                        self.engine.seek(pos);
+                    // Position au moment où il est remplacé : il jouait encore pendant la demande. Avant, celle d'avant la demande : sur
+                    // réseau lent, il reculait de plusieurs secondes.
+                    if self.loaded_at > 1000 && self.reload_id.is_some() {
+                        self.engine.seek(self.loaded_at);
                     }
                 }
             }
@@ -1202,7 +1240,7 @@ impl Actor {
     fn skip_index(&self) -> Option<usize> {
         if self.index + 1 < self.queue.len() {
             Some(self.index + 1)
-        } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+        } else if self.repeats_queue() && !self.queue.is_empty() {
             Some(0)
         } else {
             None
@@ -1240,13 +1278,19 @@ impl Actor {
         }
     }
 
-    /// La file ou le mode a changé : la piste suivante déjà préparée n'est plus la bonne.
+    /// « Répéter tout », sauf dans Flow, qui n'a pas ce bouton. Avant, resté allumé d'un album, « suivant » sur le dernier titre
+    /// reçu y revenait au tout premier.
+    fn repeats_queue(&self) -> bool {
+        self.repeat == RepeatMode::All && !self.flow
+    }
+
     /// Flow : quand il reste 4 titres ou moins, on en demande de nouveaux en arrière-plan (sans bloquer la lecture).
     fn top_up_flow(&mut self) {
         if !self.flow || self.flow_fetching || self.queue.len().saturating_sub(self.index + 1) > 4 {
             return;
         }
         self.flow_fetching = true;
+        self.flow_retry = None;
         let (api, tx) = (self.api.clone(), self.cmd_tx.clone());
         tokio::spawn(async move {
             let tracks = tokio::time::timeout(Duration::from_secs(15), api.flow()).await.ok().and_then(Result::ok).unwrap_or_default();
@@ -1254,6 +1298,7 @@ impl Actor {
         });
     }
 
+    /// La file ou le mode a changé : la piste suivante déjà préparée n'est plus la bonne.
     fn reset_prefetch(&mut self) {
         // Toujours le suivant (ajout en fin de file, autre titre déplacé ou retiré…) : gardé. Avant, il était jeté puis
         // retéléchargé (jusqu'à 30 Mo en FLAC).
@@ -1375,7 +1420,7 @@ impl Actor {
 
     /// Titre à essayer à la place de celui de la file, que Deezer refuse.
     fn after_refusal(&self) -> Option<usize> {
-        let (len, all) = (self.queue.len(), self.repeat == RepeatMode::All);
+        let (len, all) = (self.queue.len(), self.repeats_queue());
         let after = |i: usize| if i < len { Some(i) } else { all.then_some(i % len) };
         // Rechargement du titre entendu (coupure, saut, qualité) : sa position serait appliquée au suivant.
         if self.skipped >= MAX_SKIPS || self.reload_id.is_some() && self.reload_id == self.queue.get(self.index).copied() {
@@ -1412,7 +1457,11 @@ impl Actor {
         // Avant, elle rechargeait le titre une 2e fois, à la position d'avant la coupure (précédent → retour à 2:05).
         self.recover_at = None;
         self.prefetched = None;
-        match self.resolve(id).await {
+        let resolved = {
+            let _preparing = Preparing::start(&self.engine.shared);
+            self.resolve(id).await
+        };
+        match resolved {
             Ok(r) => {
                 if r.preview {
                     self.error("Lecture complète indisponible : aperçu de 30 s (flux Deezer chiffré).");
@@ -1424,6 +1473,7 @@ impl Actor {
                 self.streams.extend(r.cancel.map(|c| (id, c)));
                 self.loading = Some(id);
                 self.opening = Some(id);
+                self.loaded_at = self.engine.shared.position_ms.load(Ordering::Relaxed);
                 self.engine.load(id, r.src, r.ext);
                 // Épisode commencé : il reprend où il en était.
                 if let Some(ms) = self.resume_at.remove(&id).filter(|&ms| ms > 0) {
@@ -1557,7 +1607,8 @@ impl Actor {
     async fn on_engine(&mut self, ev: EngineEvent) {
         // Titre confié au moteur qui n'a pas pu s'ouvrir (0 : aucune sortie audio) : un appui sur lecture le retente. Avant, lu
         // dans `StateChanged`, l'échec d'un titre déjà remplacé comptait aussi : son remplaçant était chargé deux fois.
-        if matches!(&ev, EngineEvent::Error { id, .. } if *id == 0 || self.opening == Some(*id)) {
+        let unopened = matches!(&ev, EngineEvent::Error { id, .. } if *id == 0 || self.opening == Some(*id));
+        if unopened {
             self.opening = None;
         }
         match ev {
@@ -1572,6 +1623,7 @@ impl Actor {
                     return;
                 }
                 self.loading = None;
+                self.unreadable = 0;
                 // Relance prévue de ce même titre, coupé avant sa première demi-seconde (le moteur annonce l'erreur, puis le départ) :
                 // gardée. Avant, elle était oubliée et la file passait au suivant.
                 if self.prefetched == Some(id) || self.queue.get(self.index) != Some(&id) {
@@ -1605,7 +1657,10 @@ impl Actor {
                     self.prefetched = None;
                 } else if self.queue.get(self.index) != Some(&id) {
                     // Titre en double dans la file : la copie en cours est gardée (on sautait à la première).
-                    if let Some(pos) = self.queue.iter().position(|&q| q == id) {
+                    // Suivant déjà préparé par le moteur mais oublié ici (titre demandé entre-temps, raté) : la copie qui suit, pas la
+                    // première.
+                    let next = self.next_index().filter(|&i| self.queue[i] == id);
+                    if let Some(pos) = next.or_else(|| self.queue.iter().position(|&q| q == id)) {
                         self.index = pos;
                     }
                 }
@@ -1684,6 +1739,20 @@ impl Actor {
                     self.recover_at = Some(Instant::now() + Duration::from_millis(1200));
                     self.error("Lecture interrompue, nouvelle tentative…");
                 } else {
+                    // Impossible à ouvrir (épisode retiré par son hébergeur, fichier abîmé) : le moteur n'annonce aucune fin. Avant, la
+                    // musique s'arrêtait là, même avec des titres après. Pas en pause, ni sans fin si plus rien ne s'ouvre.
+                    let sh = &self.engine.shared;
+                    if current && unopened && self.unreadable < MAX_SKIPS && sh.idle.load(Ordering::Relaxed) && !sh.paused.load(Ordering::Relaxed) {
+                        self.reload_id = None; // ses nouvelles tentatives : voir `after_refusal`
+                        if let Some(next) = self.after_refusal() {
+                            self.unreadable += 1;
+                            self.retries = 0;
+                            self.error("Titre illisible, passage au suivant.");
+                            self.index = next;
+                            self.emit_index();
+                            return self.play_current().await;
+                        }
+                    }
                     self.error(msg);
                 }
             }
@@ -2056,6 +2125,7 @@ mod tests {
             cmd_tx,
             flow: false,
             flow_fetching: false,
+            flow_retry: None,
             api: Arc::new(DeezerClient::new().unwrap()),
             decryptors: None,
             engine: Engine::start(etx),
@@ -2069,6 +2139,8 @@ mod tests {
             rng: seed(),
             prefetched_idx: None,
             retries: 0,
+            unreadable: 0,
+            loaded_at: 0,
             recover_at: None,
             cut_at: 0,
             prefetch_after: None,
@@ -2186,6 +2258,65 @@ mod tests {
         a.play_current().await;
         let skipped = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, CoreEvent::Error(m) if m.starts_with("Titre indisponible"))).count();
         (a.index, skipped)
+    }
+
+    /// Fichier impossible à ouvrir : trois essais, puis le titre suivant ; pas en pause, et jamais sans fin.
+    #[tokio::test]
+    async fn an_unreadable_file_does_not_stop_the_queue() {
+        // `tries` : essais déjà ratés. L'ouverture du titre `id` échoue.
+        async fn fail(a: &mut Actor, id: i64, tries: u8) {
+            a.engine.shared.idle.store(true, Ordering::Relaxed);
+            a.engine.shared.position_ms.store(0, Ordering::Relaxed);
+            (a.opening, a.retries, a.recover_at) = (Some(id), tries, None);
+            a.on_engine(EngineEvent::Error { id, msg: "x".into() }).await;
+        }
+        let mut a = actor(vec![-1, -2, -3], 0);
+        fail(&mut a, -1, 1).await;
+        assert!(a.index == 0 && a.recover_at.is_some());
+        fail(&mut a, -1, 2).await;
+        assert_eq!((a.index, a.retries), (1, 0));
+        a.engine.shared.paused.store(true, Ordering::Relaxed);
+        fail(&mut a, -2, 2).await;
+        assert_eq!(a.index, 1);
+        // Fin de file, puis « répéter tout » avec rien de lisible.
+        a.engine.shared.paused.store(false, Ordering::Relaxed);
+        a.index = 2;
+        fail(&mut a, -3, 2).await;
+        assert_eq!(a.index, 2);
+        a.repeat = RepeatMode::All;
+        a.unreadable = 0;
+        for _ in 0..20 {
+            let id = a.queue[a.index];
+            fail(&mut a, id, 2).await;
+        }
+        assert_eq!(a.unreadable, MAX_SKIPS);
+    }
+
+    /// Titre deux fois dans la file, préparé par le moteur mais oublié par la file : elle avance à la bonne copie.
+    #[tokio::test]
+    async fn a_track_queued_twice_goes_on_from_the_right_copy() {
+        let mut a = actor(vec![2, 1, 2, 3], 1);
+        a.on_engine(EngineEvent::TrackStarted { id: 2 }).await;
+        assert_eq!(a.index, 2);
+    }
+
+    /// Lecture appuyée pendant que le titre demandé arrive : celui en pause ne repart pas en attendant.
+    #[tokio::test]
+    async fn play_during_a_request_keeps_the_old_track_silent() {
+        let a = actor(vec![1], 0);
+        let sh = a.engine.shared.clone();
+        let (tx, mut rx) = mpsc::channel(4);
+        let handle = PlayerHandle { tx, shared: sh.clone(), changed: a.changed.clone(), snapshot: a.snap.clone() };
+        sh.current_id.store(1, Ordering::Relaxed);
+        sh.idle.store(false, Ordering::Relaxed);
+        for silent in [true, false] {
+            sh.paused.store(true, Ordering::Relaxed);
+            let request = silent.then(|| Preparing::start(&sh));
+            handle.resume().unwrap();
+            assert_eq!((sh.paused.load(Ordering::Relaxed), sh.playing.load(Ordering::Relaxed)), (silent, true));
+            assert!(matches!(rx.try_recv(), Ok(PlayerCmd::Resume)));
+            drop(request);
+        }
     }
 
     /// Titre refusé par Deezer : la file passe au suivant ; une erreur de réseau (-1), elle, l'arrête.
@@ -2368,7 +2499,10 @@ mod tests {
         // Un échec (liste vide) libère aussi le drapeau.
         a.flow_fetching = true;
         a.on_cmd(PlayerCmd::FlowMore { tracks: vec![] }).await;
-        assert!(!a.flow_fetching);
+        assert!(!a.flow_fetching && a.flow_retry.is_some(), "redemandée pendant le titre");
+        // « Répéter tout » resté allumé d'un album : sur le dernier titre reçu, Flow ne revient pas au premier.
+        (a.repeat, a.index) = (RepeatMode::All, a.queue.len() - 1);
+        assert_eq!(a.skip_index(), None);
         // Fermer le titre arrête le Flow.
         a.on_cmd(PlayerCmd::Close).await;
         assert!(!a.flow && a.queue.is_empty());

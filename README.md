@@ -105,7 +105,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 ### Player
 
-- **Full-screen player** with synced lyrics (LRCLIB and Genius as optional fallbacks, in the order you choose; right-click the
+- **Full-screen player** with synced lyrics (Deezer, plus LRCLIB and Genius as optional sources, in the order you choose; right-click the
   lyrics button to switch source for a track), a background taken from the cover, and buttons you can show, hide and align.
 - **Queue** to rearrange by drag and drop, with the tracks already played.
 - **Ten themes**, plus a [theme file](#-custom-theme) of your own.
@@ -126,8 +126,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 - **No tracking, no analytics, no ads.** The app talks to Deezer's servers, to the host of a podcast when an episode plays,
   and to lrclib.net and genius.com for lyrics.
-- **LRCLIB and Genius** receive the title and artist of a track only when Deezer has no lyrics for it, or when you pick one of
-  them for a track. They are on by default and can be turned off in the settings.
+- **LRCLIB and Genius** are off by default. They receive the title and artist of a track only if you turn them on in the
+  settings, or pick one of them for a track.
 - **Sign-in** happens on Deezer's own page, or by pasting an `arl` cookie: the app never asks for your password. It keeps only
   that session cookie, in the Windows Credential Manager or the macOS keychain.
 - **Listen reports** are sent to Deezer like the official apps do: they feed your history and your stats.

@@ -72,8 +72,10 @@ impl DeezerClient {
             .build()?
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            // Limite pour tout l'envoi, selon la taille (au moins 32 Ko par seconde). Avant, 5 minutes au plus : un gros MP3 sur un
+            // réseau lent n'arrivait jamais au bout.
+            .timeout(std::time::Duration::from_secs(300 + body.len() as u64 / 32_000))
             .body(body)
-            .timeout(std::time::Duration::from_secs(300))
             .send()
             .await?
             .error_for_status()?
@@ -92,6 +94,7 @@ impl DeezerClient {
         if ok == Value::Bool(false) {
             return Err(DeezerError::Gateway("Deezer a refusé la modification".into()));
         }
+        self.invalidate_loved(); // il y est peut-être : la liste gardée 5 min montrait encore l'ancien nom
         Ok(())
     }
 
@@ -104,34 +107,36 @@ impl DeezerClient {
     /// Supprime un MP3 du compte, puis de partout où il est sur le compte : Deezer, lui, ne le retire que de la liste des
     /// MP3 (il restait dans les titres aimés et les playlists). Supprimé d'abord : si Deezer refuse, rien d'autre n'a
     /// changé (avant, il quittait les titres aimés et les playlists tout en restant sur le compte). Puis retiré des titres
-    /// aimés s'il y est, et de chaque playlist de l'utilisateur qui le contient (4 regardées à la fois). Renvoie ces
-    /// playlists.
-    pub async fn delete_personal_song_everywhere(&self, id: i64) -> Result<Vec<u64>> {
+    /// aimés s'il y est, et de chaque playlist de l'utilisateur qui le contient (4 regardées à la fois). Faux : tout n'a
+    /// pas pu être vérifié ou retiré.
+    pub async fn delete_personal_song_everywhere(&self, id: i64) -> Result<bool> {
         use futures_util::{stream, StreamExt};
         self.delete_personal_song(id).await?;
         // Liste illisible : on tente quand même (sans effet s'il n'y est pas).
+        let mut all = true;
         if self.loved_tracks().await.map_or(true, |loved| loved.iter().any(|t| t.id == id)) {
-            let _ = self.unlike_track(id).await;
+            all = self.unlike_track(id).await.is_ok();
         }
         let loved = self.session().await.map_or(0, |s| s.loved_playlist_id);
-        let mine: Vec<u64> = self
-            .user_playlists()
-            .await
+        let mine = self.user_playlists().await;
+        all &= mine.is_ok();
+        let mine: Vec<u64> = mine
             .unwrap_or_default()
             .into_iter()
             .filter(|c| c.kind == "playlist" && c.owned && c.id != loved)
             .map(|c| c.id)
             .collect();
-        let cleaned: Vec<u64> = stream::iter(mine)
+        let looked: Vec<Result<()>> = stream::iter(mine)
             .map(|pid| async move {
-                let has = self.collection("playlist", pid).await.is_ok_and(|c| c.tracks.iter().any(|t| t.id == id));
-                (has && self.playlist_remove(pid, id).await.is_ok()).then_some(pid)
+                if self.collection("playlist", pid).await?.tracks.iter().any(|t| t.id == id) {
+                    self.playlist_remove(pid, id).await?;
+                }
+                Ok(())
             })
             .buffer_unordered(4)
-            .filter_map(|pid| async move { pid })
             .collect()
             .await;
-        Ok(cleaned)
+        Ok(all && looked.iter().all(Result::is_ok))
     }
 }
 

@@ -1084,7 +1084,7 @@ impl DeezerClient {
         Ok(out)
     }
 
-    fn invalidate_loved(&self) {
+    pub(crate) fn invalidate_loved(&self) {
         self.loved_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut g) = self.loved_cache.lock() {
             *g = None;
@@ -1408,7 +1408,14 @@ impl DeezerClient {
                     let total = disco.as_ref().map(|v| vn(v, "total") as usize).ok().filter(|&t| t > 0).unwrap_or(5_000).min(5_000);
                     let pages = stream::iter((raw.len()..total).step_by(500)).map(|start| {
                         let body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": start });
-                        async move { self.gw::<Value>("album.getDiscography", &body).await.map(|v| rows(&v)).unwrap_or_default() }
+                        async move {
+                            // Page perdue (réseau) : redemandée une fois. Avant, ses 500 sorties manquaient sans le dire.
+                            let page = match self.gw::<Value>("album.getDiscography", &body).await {
+                                Err(_) => self.gw::<Value>("album.getDiscography", &body).await,
+                                got => got,
+                            };
+                            page.map(|v| rows(&v)).unwrap_or_default()
+                        }
                     });
                     raw.extend(pages.buffered(4).collect::<Vec<_>>().await.into_iter().flatten());
                 }
@@ -1542,7 +1549,9 @@ impl DeezerClient {
 
     /// Renomme une de ses playlists chez Deezer.
     pub async fn playlist_rename(&self, playlist_id: u64, title: &str) -> Result<()> {
-        self.playlist_update(playlist_id, Some(title), None).await
+        self.playlist_update(playlist_id, Some(title), None).await?;
+        self.forget_home(); // « Écouté récemment » gardé 5 min : l'ancien nom y restait
+        Ok(())
     }
 
     /// Change le nom ou le statut d'une de ses playlists. Deezer efface la description si elle n'est pas renvoyée
@@ -1563,18 +1572,21 @@ impl DeezerClient {
     /// Supprime définitivement une playlist de l'utilisateur.
     pub async fn playlist_delete(&self, playlist_id: u64) -> Result<()> {
         let _: Value = self.gw("playlist.delete", &json!({ "playlist_id": playlist_id.to_string() })).await?;
+        self.forget_home(); // sa carte restait dans « Écouté récemment »
         Ok(())
     }
 
     /// Ajoute un titre à une playlist de l'utilisateur.
     pub async fn playlist_add(&self, playlist_id: u64, track_id: i64) -> Result<()> {
-        let _: Value = self
-            .gw(
-                "playlist.addSongs",
-                &json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]], "offset": -1 }),
-            )
-            .await?;
-        Ok(())
+        let body = json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]], "offset": -1 });
+        match self.gw::<Value>("playlist.addSongs", &body).await {
+            // Refusé : il y est peut-être déjà. Dit simplement (avant, la réponse brute de Deezer).
+            Err(DeezerError::Gateway(g)) => {
+                let there = self.collection("playlist", playlist_id).await.is_ok_and(|c| c.tracks.iter().any(|t| t.id == track_id));
+                Err(if there { DeezerError::AlreadyThere } else { DeezerError::Gateway(g) })
+            }
+            done => done.map(|_| ()),
+        }
     }
 
     /// Retire un titre d'une playlist de l'utilisateur.
@@ -1604,15 +1616,15 @@ impl DeezerClient {
     }
 
     pub async fn like_track(&self, id: i64) -> Result<()> {
-        let _: Value = self.gw("favorite_song.add", &json!({ "SNG_ID": id.to_string() })).await?;
-        self.invalidate_loved();
-        Ok(())
+        let sent = self.gw::<Value>("favorite_song.add", &json!({ "SNG_ID": id.to_string() })).await;
+        self.invalidate_loved(); // même en échec : Deezer a pu l'enregistrer sans que sa réponse arrive
+        sent.map(|_| ())
     }
 
     pub async fn unlike_track(&self, id: i64) -> Result<()> {
-        let _: Value = self.gw("favorite_song.remove", &json!({ "SNG_ID": id.to_string() })).await?;
+        let sent = self.gw::<Value>("favorite_song.remove", &json!({ "SNG_ID": id.to_string() })).await;
         self.invalidate_loved();
-        Ok(())
+        sent.map(|_| ())
     }
 
     /// Ajoute (`on`) ou retire un album ou un artiste des favoris (albums et artistes de la Bibliothèque).
