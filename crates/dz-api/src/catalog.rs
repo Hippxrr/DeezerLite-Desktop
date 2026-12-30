@@ -73,7 +73,7 @@ pub struct Lyrics {
     pub synced: bool,
     pub lines: Vec<LyricLine>,
     pub copyright: String,
-    /// Provenance : "deezer" ou "genius" (paroles de secours, voir `lyrics_genius`).
+    /// Provenance : "deezer", ou une source de secours : "lrclib" (voir `lyrics_lrclib`), "genius" (voir `lyrics_genius`).
     pub source: &'static str,
 }
 

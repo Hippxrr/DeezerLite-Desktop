@@ -429,22 +429,29 @@ fn mic_apps() -> Vec<String> {
     Vec::new()
 }
 
+/// Paroles d'un titre, de la première source de `sources` qui en a : « deezer » puis celles de secours, dans l'ordre du réglage,
+/// ou la seule choisie pour ce titre. Une erreur de Deezer, ou de la source choisie, reste une erreur (l'interface ne la garde pas
+/// comme « pas de paroles »). En secours, une source injoignable passe à la suivante ; si aucune n'en a, c'est une erreur aussi :
+/// avant, une coupure à ce moment-là passait pour « pas de paroles » pendant 30 min.
 #[tauri::command]
-async fn lyrics(state: State<'_, AppState>, id: i64, fallback: Option<dz_api::LyricsQuery>) -> Result<Option<dz_api::Lyrics>, IpcError> {
-    // Paroles Deezer d'abord. Genius seulement si Deezer n'en a pas (pas sur une erreur réseau) et si l'utilisateur l'a
-    // autorisé (`fallback`) : jamais avant Deezer, ni pour rien. Une erreur Deezer reste une erreur (l'interface ne la garde
-    // pas comme « pas de paroles »), Genius injoignable aussi : avant, une coupure à ce moment-là passait pour « pas de paroles »
-    // pendant 30 min. Genius bloquant : « pas de paroles ».
-    match (state.api.lyrics(id).await?, fallback) {
-        (Some(l), _) => Ok(Some(l)),
-        (None, Some(q)) => match state.api.lyrics_genius(&q).await {
-            Err(dz_api::DeezerError::Http(h)) if h.is_connect() || h.is_timeout() || h.is_request() => Err(dz_api::DeezerError::Http(h).into()),
-            found => Ok(found.unwrap_or_default()),
-        },
-        (None, None) => Ok(None),
+async fn lyrics(state: State<'_, AppState>, id: i64, sources: Vec<String>, query: dz_api::LyricsQuery, duration: u64) -> Result<Option<dz_api::Lyrics>, IpcError> {
+    let mut unreachable = None;
+    for source in &sources {
+        let found = match source.as_str() {
+            "deezer" => Ok(state.api.lyrics(id).await?),
+            "lrclib" => state.api.lyrics_lrclib(&query, duration).await,
+            "genius" => state.api.lyrics_genius(&query).await,
+            _ => continue,
+        };
+        unreachable = match found {
+            Ok(Some(l)) => return Ok(Some(l)),
+            Err(e) if sources.len() == 1 => return Err(e.into()),
+            Err(dz_api::DeezerError::Http(h)) if h.is_connect() || h.is_timeout() || h.is_request() => Some(dz_api::DeezerError::Http(h)),
+            _ => unreachable,
+        };
     }
+    unreachable.map_or(Ok(None), |e| Err(e.into()))
 }
-
 
 /// macOS : entrée ou sortie du plein écran en cours (animation de macOS, moins d'une seconde) jusqu'à cet instant (ms).
 static FS_BUSY_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

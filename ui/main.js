@@ -3198,9 +3198,13 @@ function start() {
       const on = !ids.has(id);
       on ? ids.add(id) : ids.delete(id);
       paint(on);
-      const key = `${kind}:${id}`;
+      const key = `${kind}:${id}`, gen = profileGen;
       heartSending(key, !on);
-      const send = (favoriteSends.get(key) ?? Promise.resolve()).then(() => invoke("set_favorite", { kind, id, on }));
+      const send = (favoriteSends.get(key) ?? Promise.resolve()).then(() => {
+        // Autre profil ouvert pendant l'attente de l'envoi d'avant : celui-ci irait chez lui.
+        if (gen !== profileGen) throw "le profil Deezer a changé : rien n'a été envoyé";
+        return invoke("set_favorite", { kind, id, on });
+      });
       favoriteSends.set(key, send.catch(() => {}));
       try {
         await send;
@@ -4107,11 +4111,28 @@ function start() {
     lyricsOn = localStorage.getItem("lyrics") === "1";
   } catch { /* ignoré */ }
   const lyricsCache = new Map();
-  // Titres sans paroles pour lesquels Genius a aussi été consulté (pour le dire clairement à l'écran).
-  const lyricsGeniusTried = new Set();
-  // Paroles de secours (Genius) pour les titres sans paroles chez Deezer : activées par défaut, désactivables dans Réglages > Son.
-  let lyricsFallback = true;
-  try { lyricsFallback = localStorage.getItem("lyrics_fallback") !== "0"; } catch { /* ignoré */ }
+  const LYRICS_NAMES = { deezer: "Deezer", lrclib: "LRCLIB", genius: "Genius" };
+  // Sources de secours pour les titres sans paroles chez Deezer, dans l'ordre (Réglages > Son). Au départ LRCLIB (souvent
+  // synchronisées), puis Genius ; Genius éteint avant l'arrivée de LRCLIB : toujours aucune.
+  let lyricsBackups = ["lrclib", "genius"];
+  try {
+    const saved = JSON.parse(localStorage.getItem("lyrics_backups") ?? "null");
+    if (Array.isArray(saved)) lyricsBackups = saved.filter((s) => s === "lrclib" || s === "genius");
+    else if (localStorage.getItem("lyrics_fallback") === "0") lyricsBackups = [];
+  } catch { /* ignoré */ }
+  function setLyricsBackups(list) {
+    lyricsBackups = list;
+    try { localStorage.setItem("lyrics_backups", JSON.stringify(list)); } catch { /* ignoré */ }
+    lyricsFor = null; // titre en cours : redemandé dans le nouvel ordre à l'ouverture du lecteur
+  }
+  // Source choisie pour un titre (clic droit sur le bouton Paroles), tant que l'app reste ouverte.
+  const lyricsChosen = new Map();
+  const lyricsSources = (id) => (lyricsChosen.has(id) ? [lyricsChosen.get(id)] : ["deezer", ...lyricsBackups]);
+  const otherLyrics = (source) => (source === "lrclib" ? "genius" : "lrclib");
+  // Paroles gardées par titre et par sources : changer de source n'affiche jamais celles de l'autre.
+  const lyricsKey = (id) => `${id}|${lyricsSources(id)}`;
+  // Lignes affichées, sans les mentions au-dessus (voir `syncLyrics`).
+  let lyricRows = [];
 
   // ---- Lecteur plein écran : boutons affichés (réglable dans Réglages > Apparence, mémorisé sur cet appareil).
   const FULL_ITEMS = [["fheart", "Aimer"], ["frepeat", "Répéter"], ["fshuffle", "Aléatoire"], ["flyrics", "Paroles"], ["fqueue", "File d'attente"], ["fvol", "Volume"]];
@@ -4165,18 +4186,20 @@ function start() {
     const el = $("lyrics");
     lyricIdx = -1;
     if (!lyricsData || !lyricsData.lines.length) {
-      const msg = lyricsGeniusTried.has(lyricsFor) ? "Pas de paroles chez Deezer ni sur Genius." : "Pas de paroles pour ce titre.";
-      el.replaceChildren(h("p", { class: "ly-note" }, msg));
+      const names = lyricsSources(lyricsFor).map((s) => LYRICS_NAMES[s]);
+      const last = names.pop();
+      el.replaceChildren(h("p", { class: "ly-note" }, `Pas de paroles sur ${names.length ? `${names.join(", ")} ni ` : ""}${last}.`));
       return;
     }
     const synced = lyricsSynced();
     const rows = lyricsData.lines.map((l) => h("p", {
       class: synced ? "sync" : "plain",
       onclick: synced ? () => seekTo(l.ms) : null }, l.text.trim() || "♪"));
+    lyricRows = [...rows];
     // L'aperçu de 30 s est un extrait du milieu du morceau : les horodatages des paroles ne correspondent pas.
     if (lyricsData.synced && isPreview()) rows.unshift(h("p", { class: "ly-note" }, "Extrait de 30 s : paroles non synchronisées."));
-    // Mention de la source, en haut, quand les paroles ne viennent pas de Deezer (paroles non synchronisées : aucun numéro de ligne à préserver).
-    if (lyricsData.source === "genius") rows.unshift(h("p", { class: "ly-note ly-src" }, "Paroles : Genius"));
+    // Mention de la source, en haut, quand les paroles ne viennent pas de Deezer.
+    if (lyricsData.source !== "deezer") rows.unshift(h("p", { class: "ly-note ly-src" }, `Paroles : ${LYRICS_NAMES[lyricsData.source]}`));
     el.replaceChildren(...rows);
     el.scrollTop = 0;
   }
@@ -4184,33 +4207,57 @@ function start() {
   async function loadLyrics() {
     // Fenêtre réduite ou cachée : rien n'est demandé (personne ne les lit) ; elles le sont au retour (`lyricsCatchUp`).
     if (!lyricsOn || !current || !lyricsAvailable() || document.hidden || minimized) return;
-    const id = current.id;
+    const id = current.id, key = lyricsKey(id);
     lyricsFor = id;
+    lyricsData = null; // celles d'avant (autre source) : gardées, elles empêchaient le nouvel essai au retour du réseau
     $("lyrics").replaceChildren(h("p", { class: "ly-note" }, "Chargement des paroles…"));
     // Réponses gardées pour la session ; « pas de paroles » seulement 30 min (Deezer en ajoute, l'app reste ouverte
     // des jours), et une erreur (réseau) jamais : avant, elle passait pour « pas de paroles » jusqu'à la fermeture.
-    const hit = lyricsCache.get(id);
+    const hit = lyricsCache.get(key);
     let failed = false;
     let data = hit && (hit.data || Date.now() - hit.at < 30 * 60 * 1000) ? hit.data : undefined;
     if (data === undefined) {
-      // Titre et artiste envoyés à Genius seulement si Deezer n'a rien et que les paroles de secours sont activées.
+      // Titre et artiste envoyés à LRCLIB et Genius seulement si Deezer n'a rien, ou si l'un d'eux est choisi. La durée, qui
+      // sert à trouver la bonne version, n'est pas envoyée.
       const t = current;
-      const fallback = lyricsFallback && t.title ? { title: t.title, artist: t.artist || "" } : null;
+      const ask = { id, sources: lyricsSources(id), query: { title: t.title || "", artist: t.artist || "" }, duration: Math.round(t.duration_s || 0) };
       const deezerTrack = id > 0 && id !== 9223372036854775807; // pas de recherche pour un fichier local
-      try { data = deezerTrack ? await invoke("lyrics", { id, fallback }) : null; } catch { data = null; failed = true; }
+      try { data = deezerTrack ? await invoke("lyrics", ask) : null; } catch { data = null; failed = true; }
       if (!failed) {
         if (lyricsCache.size >= 200) lyricsCache.clear();
-        lyricsCache.set(id, { data, at: Date.now() });
+        lyricsCache.set(key, { data, at: Date.now() });
       }
-      if (deezerTrack && fallback && !data && !failed) lyricsGeniusTried.add(id);
     }
-    if (lyricsFor !== id || !lyricsOn) return;
+    if (lyricsFor !== id || lyricsKey(id) !== key || !lyricsOn) return; // autre titre, ou autre source choisie entre-temps
     if (failed) {
       $("lyrics").replaceChildren(h("p", { class: "ly-note" }, "Impossible de charger les paroles. Vérifie ta connexion."));
       return;
     }
     lyricsData = data;
     renderLyrics();
+    syncLyrics(currentPos()); // en pause aussi : avant, aucune ligne allumée jusqu'à la reprise
+  }
+  // Clic droit sur le bouton Paroles : source pour le titre en cours, comme l'appui long sur iPhone.
+  function lyricsMenu(e) {
+    if (!current) { e.preventDefault(); return; }
+    const id = current.id;
+    const shown = lyricsChosen.get(id) ?? (lyricsFor === id ? lyricsData?.source : null) ?? "deezer";
+    showMenu(e, [{ note: "Paroles" }, ...Object.entries(LYRICS_NAMES).map(([source, name]) => ({
+      label: h("span", { class: "ctx-radio" }, h("span", { class: "ctx-check", "aria-hidden": "true" }, shown === source ? "✓" : ""), name),
+      onclick: () => {
+        if (current?.id !== id) return; // titre changé, menu resté ouvert
+        lyricsChosen.set(id, source);
+        // Demandée exprès : réessayée même si la réponse d'avant était vide.
+        if (!lyricsCache.get(lyricsKey(id))?.data) lyricsCache.delete(lyricsKey(id));
+        setLyricsOn(true);
+      },
+    }))]);
+  }
+  function setLyricsOn(on) {
+    lyricsOn = on;
+    try { localStorage.setItem("lyrics", on ? "1" : "0"); } catch { /* ignoré */ }
+    paintLyricsToggle();
+    if (on) loadLyrics();
   }
   // Retour dans la fenêtre (ou plus réduite) : paroles du titre en cours si elles n'ont pas été demandées entre-temps.
   function lyricsCatchUp() {
@@ -4227,12 +4274,12 @@ function start() {
     while (lo <= hi) { const mid = (lo + hi) >> 1; if (L[mid].ms <= pos) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
     if (idx === lyricIdx) return;
     const box = $("lyrics");
-    box.children[lyricIdx]?.classList.remove("on");
+    lyricRows[lyricIdx]?.classList.remove("on");
     // Paroles qui viennent de s'afficher (aucune ligne avant) : directement à la bonne ligne. Avant, le texte défilait
     // depuis le début jusqu'à elle.
     const first = lyricIdx < 0;
     lyricIdx = idx;
-    const line = box.children[idx];
+    const line = lyricRows[idx];
     if (!line) return;
     line.classList.add("on");
     box.scrollTo({ top: line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2, behavior: first ? "auto" : "smooth" });
@@ -4820,14 +4867,19 @@ function start() {
             } })),
       ),
       setGroup("Paroles",
-        setRow("Paroles de secours (Genius)", "Genius reçoit le titre et l'artiste",
-          h("button", { class: "switch", role: "switch", "aria-checked": String(lyricsFallback), "aria-label": "Paroles de secours (Genius)",
-            onclick: () => {
-              lyricsFallback = !lyricsFallback;
-              try { localStorage.setItem("lyrics_fallback", lyricsFallback ? "1" : "0"); } catch { /* ignoré */ }
-              lyricsCache.clear(); lyricsGeniusTried.clear(); // les titres « sans paroles » seront redemandés avec le nouveau réglage
-              paint();
-            } }))),
+        // Deezer d'abord, toujours ; les autres seulement s'il n'a rien. Avant, un interrupteur pour Genius seul.
+        setRow("1re source", "Deezer"),
+        // L'autre source passe en 3e, s'il y en avait une.
+        setRow("2e source", "LRCLIB et Genius reçoivent le titre et l'artiste",
+          radios("2e source", [["lrclib", "LRCLIB"], ["genius", "Genius"], ["", "Aucune"]], (s) => s === (lyricsBackups[0] ?? ""), (s) => {
+            setLyricsBackups(!s ? [] : lyricsBackups.length > 1 ? [s, otherLyrics(s)] : [s]);
+            paint();
+          })),
+        lyricsBackups.length ? setRow("3e source", null,
+          radios("3e source", [[otherLyrics(lyricsBackups[0]), LYRICS_NAMES[otherLyrics(lyricsBackups[0])]], ["", "Aucune"]], (s) => s === (lyricsBackups[1] ?? ""), (s) => {
+            setLyricsBackups([lyricsBackups[0], ...(s ? [s] : [])]);
+            paint();
+          })) : null),
       setGroup("Sortie",
         setRow("Périphérique", deviceDesc, device),
         IS_MAC ? setRow("Curseur de volume", volumeMode === "system" ? "Volume principal du Mac" : "Volume de l'application")
@@ -4943,12 +4995,8 @@ function start() {
   $("dock-close").onclick = (e) => { e.stopPropagation(); invoke("close_track").catch(err); };
   $("queue-btn").onclick = $("fqueue").onclick = (e) => { e.stopPropagation(); toggleQueue(); };
   $("queue-close").onclick = closeQueue;
-  $("flyrics").onclick = () => {
-    lyricsOn = !lyricsOn;
-    try { localStorage.setItem("lyrics", lyricsOn ? "1" : "0"); } catch { /* ignoré */ }
-    paintLyricsToggle();
-    if (lyricsOn) loadLyrics();
-  };
+  $("flyrics").onclick = () => setLyricsOn(!lyricsOn);
+  $("flyrics").oncontextmenu = lyricsMenu;
   $("settings-btn").onclick = (e) => { e.stopPropagation(); openSettings(); };
   $("repeat").onclick = $("frepeat").onclick = cycleRepeat;
   $("jback").onclick = $("fjback").onclick = () => jump(-15000);
