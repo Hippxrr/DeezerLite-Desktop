@@ -114,6 +114,18 @@ const ICONS = {
   "play-next": ["line", '<path d="M3 6h18"/><path d="M12 12h9"/><path d="M12 18h9"/><path class="f" d="m3 10.5 5.5 4-5.5 4z"/>'],
   "list-plus": ["line", '<path d="M3 6h18"/><path d="M3 12h11"/><path d="M3 18h8"/><path d="M18 13v7"/><path d="M14.5 16.5h7"/>'],
   arrows: ["line", '<path d="M7 20V5"/><path d="m3.5 8.5 3.5-3.5 3.5 3.5"/><path d="M17 4v15"/><path d="m20.5 15.5-3.5 3.5-3.5-3.5"/>'],
+  // Menus du clic droit : les mêmes dessins que sur iPhone.
+  pin: ["line", '<path d="M12 17v5"/><path d="M9 3h6"/><path d="M10 3v7l-3.5 3.5V17h11v-3.5L14 10V3"/>'],
+  "pin-off": ["line", '<path d="M12 17v5"/><path d="M9 3h6"/><path d="M10 3v7l-3.5 3.5V17h11v-3.5L14 10V3"/><path d="M3 21 21 3"/>'],
+  undo: ["line", '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'],
+  upload: ["line", '<path d="M12 21v-9"/><path d="m8.5 15.5 3.5-3.5 3.5 3.5"/><path d="M6.5 18H6a4.5 4.5 0 0 1-.6-9 7 7 0 0 1 13.4 1.2A4 4 0 0 1 18 18h-.5"/>'],
+  "eye-off": ["line", '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/>'],
+  "play-from": ["line", '<path d="M12 6h9"/><path d="M12 12h9"/><path d="M3 18h18"/><path class="f" d="m3 5.5 5.5 4-5.5 4z"/>'],
+  link: ["line", '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'],
+  "heart-off": ["line", '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3 21 21 3"/>'],
+  users: ["line", '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0"/><path d="M16 4.2a4 4 0 0 1 0 7.6"/><path d="M19 14.8a7 7 0 0 1 3 6.2"/>'],
+  singer: ["line", '<path d="m11 7.6-6 8.2a1 1 0 0 0 .1 1.3l.8.8a1 1 0 0 0 1.3.1L15.1 12"/><path d="M16.5 21.2C15.5 20.5 14.4 20 13 20c-2 0-3.9 2.4-6 2s-2.8-3.4-1.5-4.5"/><circle cx="16" cy="7" r="5"/>'],
+  pencil: ["line", '<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/><path d="m15 5 4 4"/>'],
   "log-out": ["line", '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>'],
   clock: ["line", '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'],
   grip: ["solid", '<circle cx="9" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="15" cy="18" r="1.4"/>'],
@@ -179,8 +191,9 @@ function start() {
   const hfBar = h("div", { class: "hf-banner", role: "status", hidden: true });
   document.body.append(hfBar);
   let hfShown = "", hfDismissed = "";
+  let minimized = false; // fenêtre réduite, ou cachée par sa croix (dite par Rust : WebView2 la croit toujours visible)
   async function checkHandsFree() {
-    if (document.visibilityState !== "visible") return;
+    if (document.hidden || minimized) return;
     let hf = null;
     try { hf = await invoke("hands_free"); } catch { return; }
     const key = hf ? `${hf.device}|${hf.mic_apps.join(",")}` : "";
@@ -295,8 +308,11 @@ function start() {
   window.addEventListener("unhandledrejection", (ev) => { ev.preventDefault(); onGlobal(ev.reason); });
 
   let toastTimer;
+  // Grand lecteur ouvert : le message s'affiche dedans. Avant, il restait caché derrière.
+  const placeToast = () => ($("full").hidden ? $("floats") : $("full")).prepend($("toast"));
   function toast(msg) {
     const t = $("toast");
+    placeToast();
     t.textContent = msg;
     t.hidden = false;
     clearTimeout(toastTimer);
@@ -309,6 +325,10 @@ function start() {
     const layout = getComputedStyle(document.documentElement).getPropertyValue("--layout").replace(/"/g, "").trim();
     document.documentElement.dataset.layout = layout || "normal";
   }
+
+  // Faute dans theme.toml : l'app s'ouvre sans lui et le dit une fois affichée. Avant, elle restait sur l'écran de démarrage.
+  let themeError = null;
+  const badTheme = (e) => { logErr(e); toast(tr("Thème illisible : {0}", (e && e.message) || e)); };
 
   // Profils vus sur le compte connecté, gardés pour reconnaître un autre compte (session expirée, app relancée, puis connexion
   // avec un autre) : rien de l'ancien ne reste. Avant, le nouveau voyait ses épinglés, ses recherches et sa dernière écoute.
@@ -336,7 +356,8 @@ function start() {
     leaveSplash();
     $("login").hidden = true;
     $("app").hidden = false;
-    paintSide(); paintUser(); paintTint();
+    if (themeError) { badTheme(themeError); themeError = null; }
+    paintSide(); paintUser();
     loadLiked();
     myPlaylists().catch(() => {}); // préchargées : « Ajouter à une playlist » s'ouvre sans attendre (raté : redemandées à l'ouverture)
     loadProfiles();
@@ -509,7 +530,7 @@ function start() {
       } },
       profileAvatar(p), h("span", { class: "pf-name" }, p.name),
       h("span", { class: "pf-tag" }, p.current ? tr("Profil ouvert") : p.kid ? tr("Enfant") : p.main ? tr("Titulaire") : ""))));
-    const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(); } },
+    const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(); } },
       h("div", { class: "modal-box pf-box", role: "dialog", "aria-label": tr("Qui écoute ?") },
         h("h3", {}, tr("Qui écoute ?")), grid,
         h("div", { class: "modal-actions" }, h("button", { type: "button", class: "btn glass", onclick: close }, first ? tr("Plus tard") : tr("Fermer")))));
@@ -529,7 +550,6 @@ function start() {
     leaveSplash();
     $("app").hidden = true;
     $("login").hidden = false;
-    paintTint();
     $("login-msg").textContent = msg;
   }
 
@@ -776,7 +796,7 @@ function start() {
       const choose = () => { const s = side(); close({ x: cx - s / 2, y: cy - s / 2, side: s }); };
       const cancel = h("button", { type: "button", class: "btn glass", onclick: () => close(null) }, tr("Annuler"));
       const ok = h("button", { type: "button", class: "btn primary", onclick: choose }, tr("Choisir"));
-      const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(null); } },
+      const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(null); } },
         h("div", { class: "modal-box crop-box", role: "dialog", "aria-label": tr("Cadrer la pochette") },
           h("h3", {}, tr("Cadrer la pochette")), view, slider,
           h("p", { class: "modal-text" }, tr("Glisse pour placer l'image, molette ou curseur pour zoomer.")),
@@ -989,10 +1009,10 @@ function start() {
     if (!title || title === c.title) return;
     try {
       await invoke("playlist_rename", { playlistId: c.id, title });
-      c.title = title;
       playlistsCache?.forEach((p) => { if (p.id === c.id) p.title = title; });
       forgetPlaylists();
       refreshPins([{ kind: "playlist", id: c.id, title }]);
+      c.title = title; // après : `c` peut être la tuile de l'accueil elle-même, et le changement n'était pas enregistré
       toast(tr("Playlist renommée"));
       refreshCardViews();
     } catch (e) { err(e); }
@@ -1003,13 +1023,13 @@ function start() {
 
   const coverMenu = (c) => !COVER_KINDS.has(c.kind) ? [] : [
     { sep: true },
-    ...(renamer(c) ? [{ label: tr("Renommer…"), onclick: renamer(c) }] : []),
-    { label: tr("Changer la pochette…"), onclick: () => pickCover(c) },
+    ...(renamer(c) ? [{ icon: "pencil", label: tr("Renommer…"), onclick: renamer(c) }] : []),
+    { icon: "image", label: tr("Changer la pochette…"), onclick: () => pickCover(c) },
     // Tes playlists : toujours proposée (sa pochette a pu être changée chez Deezer, ici ou ailleurs).
-    ...(customCover(c) || coverOnDeezer(c) ? [{ label: tr("Rétablir la pochette d'origine"), onclick: () => resetCover(c) }] : []),
+    ...(customCover(c) || coverOnDeezer(c) ? [{ icon: "undo", label: tr("Rétablir la pochette d'origine"), onclick: () => resetCover(c) }] : []),
     ...(c.kind === "loved" ? [
-      { label: tr("Envoyer cette pochette à Deezer…"), onclick: () => sendCoverToDeezer(c) },
-      { label: tr("Envoyer une autre image à Deezer…"), onclick: () => sendOtherImageToDeezer() },
+      { icon: "upload", label: tr("Envoyer cette pochette à Deezer…"), onclick: () => sendCoverToDeezer(c) },
+      { icon: "upload", label: tr("Envoyer une autre image à Deezer…"), onclick: () => sendOtherImageToDeezer() },
     ] : []),
   ];
 
@@ -1103,7 +1123,8 @@ function start() {
 
   /**
    * Menu contextuel (clic droit, touche Menu ou Maj+F10).
-   * items : { label, onclick, danger?, disabled? } | { sep: true } | { label, submenu: async () => items }
+   * items : { label, onclick, icon?, danger?, disabled? } | { sep: true } | { label, submenu: async () => items }
+   *   | { top: items } : boutons côte à côte, icône au-dessus du nom, en haut du menu.
    * Un sous-menu (« Ajouter à une playlist », artistes…) s'ouvre collé à droite du menu (à gauche s'il n'y a pas la place),
    * sans fermer le menu principal.
    */
@@ -1124,7 +1145,8 @@ function start() {
   }
 
   function fillMenu(menu, list) {
-    menu.replaceChildren(...list.map((it) => {
+    const row = (it) => {
+      if (it.top) return h("div", { class: "ctx-top" }, it.top.map(row));
       if (it.sep) return h("div", { class: "sep" });
       if (it.note) return h("div", { class: "note" }, it.note);
       const b = h("button", { role: "menuitem", class: it.danger ? "danger" : "", disabled: it.disabled, "aria-haspopup": it.submenu ? "menu" : null,
@@ -1138,12 +1160,13 @@ function start() {
           // Flèches haut et bas : d'un choix à l'autre, en boucle. Avant, seule la touche Tab bougeait dans le menu.
           if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
           ev.preventDefault();
-          const all = [...menu.querySelectorAll(":scope > button:not(:disabled)")];
+          const all = [...menu.querySelectorAll("button:not(:disabled)")];
           all[(all.indexOf(b) + (ev.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
         } },
-        it.label, it.submenu ? h("span", { class: "chev-r" }, "›") : null);
+        it.icon ? iconEl(it.icon, "ctx-ic") : null, h("span", {}, it.label), it.submenu ? h("span", { class: "chev-r" }, "›") : null);
       return b;
-    }));
+    };
+    menu.replaceChildren(...list.map(row));
   }
 
   async function openSub(parent, btn, it, focus = false) {
@@ -1171,11 +1194,18 @@ function start() {
     } catch (er) { closeCtx(); err(er); }
   }
 
+  // Clic à côté d'une fenêtre : appuyé et relâché dehors. Avant, un texte sélectionné à la souris et relâché hors du cadre la
+  // fermait, et la saisie était perdue.
+  let pressed = null;
+  document.addEventListener("pointerdown", (e) => { pressed = e.target; }, true);
+  const outside = (e) => e.target === e.currentTarget && pressed === e.target;
+
   // Fenêtre de dialogue ouverte : le reste de la page ne reçoit plus le clavier (Tab passait aux boutons derrière).
   // Renvoie de quoi tout rendre à la fermeture.
   function trapFocus(overlay) {
     const others = [...document.body.children].filter((el) => el !== overlay && !el.inert);
     others.forEach((el) => { el.inert = true; });
+    overlay.tabIndex = -1; // un clic dans la fenêtre y garde le clavier : avant, Échap ne la fermait plus
     return () => others.forEach((el) => { el.inert = false; });
   }
 
@@ -1184,7 +1214,7 @@ function start() {
     let release = () => {};
     const close = () => { overlay.remove(); release(); };
     const button = h("button", { type: "button", class: "btn glass", onclick: close }, tr("Fermer"));
-    const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay && !stay()) close(); } },
+    const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e) && !stay()) close(); } },
       h("div", { class: `modal-box ${cls}`, role: "dialog", "aria-label": title }, h("h3", {}, title), body, h("div", { class: "modal-actions" }, button, ...actions)));
     overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
     document.body.append(overlay);
@@ -1201,7 +1231,7 @@ function start() {
       const input = h("input", { type: "text", placeholder, value, maxlength: "120", spellcheck: "false" });
       let release = () => {};
       const close = (v) => { overlay.remove(); release(); resolve(v); };
-      const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(null); } },
+      const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(null); } },
         h("form", { class: "modal-box", onsubmit: (e) => { e.preventDefault(); close(input.value.trim() || (allowEmpty ? "" : null)); } },
           h("h3", {}, title), input,
           h("div", { class: "modal-actions" },
@@ -1242,7 +1272,7 @@ function start() {
       };
       let release = () => {};
       const close = (v) => { overlay.remove(); release(); resolve(v); };
-      const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(null); } },
+      const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(null); } },
         h("form", { class: "modal-box", onsubmit: (e) => { e.preventDefault(); const name = input.value.trim(); close(name ? { name, isPublic, cover } : null); } },
           h("h3", {}, tr("Nouvelle playlist")), input,
           h("div", { class: "seg seg-small" }, priv, pub), note,
@@ -1263,7 +1293,7 @@ function start() {
       const close = (v) => { overlay.remove(); release(); resolve(v); };
       const cancel = h("button", { type: "button", class: "btn glass", onclick: () => close(false) }, tr("Annuler"));
       const ok = h("button", { type: "button", class: "btn " + (danger ? "danger" : "primary"), onclick: () => close(true) }, confirmLabel);
-      const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(false); } },
+      const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(false); } },
         h("div", { class: "modal-box", role: "alertdialog", "aria-label": title },
           h("h3", {}, title), h("p", { class: "modal-text" }, message), h("div", { class: "modal-actions" }, cancel, ok)));
       overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(false); } });
@@ -1445,44 +1475,50 @@ function start() {
   function trackMenu(t, playFrom = null) {
     const isLiked = liked.has(t.id);
     // Titre pas encore sorti ou retiré : il ne peut pas entrer dans la file (il ne se lancerait pas).
-    const off = unavailable(t);
+    // Comme sur iPhone, ce qui n'a pas de sens pour un titre n'est pas montré. Avant, c'était écrit en gris.
+    // « Ajouter à la file d'attente » (en fin de file) retiré, comme sur iPhone : « Lire ensuite » suffit.
+    const listen = unavailable(t) ? [] : [
+      { icon: "play-next", label: tr("Lire ensuite"), onclick: () => queueAdd(t) },
+      ...(playFrom ? [{ icon: "play-from", label: tr("Lire à partir de"), onclick: playFrom }] : []),
+      { sep: true },
+    ];
     // Épisode de podcast : ni « J'aime », ni playlist, ni artiste ; son podcast à la place de l'album.
     if (isEpisode(t)) {
       const played = episodeProgress[t.id] === -1;
       return [
-        { label: tr("Écouter juste après"), disabled: off, onclick: () => queueAdd(t) },
-        ...(playFrom ? [{ label: tr("Lire à partir de"), disabled: off, onclick: playFrom }] : []),
-        { sep: true },
-        { label: played ? tr("Marquer comme non écouté") : tr("Marquer comme écouté"), onclick: () => markEpisode(t, !played) },
-        { label: tr("Aller au podcast"), disabled: !t.album_id, onclick: () => { $("full").hidden || closeFull(); go("podcast", { id: t.album_id }); } },
-        { label: tr("Copier le lien"), onclick: async () => toast((await copyText(`https://www.deezer.com/episode/${t.id - EPISODE_BASE}`)) ? tr("Lien copié") : tr("Copie impossible")) },
+        ...listen,
+        { icon: "check-circle", label: played ? tr("Marquer comme non écouté") : tr("Marquer comme écouté"), onclick: () => markEpisode(t, !played) },
+        ...(t.album_id ? [{ icon: "mic", label: tr("Aller au podcast"), onclick: () => { $("full").hidden || closeFull(); go("podcast", { id: t.album_id }); } }] : []),
+        { icon: "link", label: tr("Copier le lien"), onclick: async () => toast((await copyText(`https://www.deezer.com/episode/${t.id - EPISODE_BASE}`)) ? tr("Lien copié") : tr("Copie impossible")) },
       ];
     }
+    const like = { icon: isLiked ? "heart-off" : "heart", label: isLiked ? tr("Retirer") : tr("J'aime"), onclick: () => toggleLike(t.id, t) };
+    const several = t.artists && t.artists.filter((a) => a.id).length > 1;
+    // Même ordre que sur iPhone. MP3 importé : ni crédits ni lien, « J'aime » reste seul et passe dans la liste.
     return [
-      // « Ajouter à la file d'attente » (en fin de file) retiré, comme sur iPhone : « Écouter juste après » suffit.
-      { label: tr("Écouter juste après"), disabled: off, onclick: () => queueAdd(t) },
-      ...(playFrom ? [{ label: tr("Lire à partir de"), disabled: off, onclick: playFrom }] : []),
+      ...(t.id > 0 ? [{ top: [like,
+        { icon: "users", label: tr("Crédits"), onclick: () => openCredits(t) },
+        { icon: "link", label: tr("Copier le lien"), onclick: async () => toast((await copyText(`https://www.deezer.com/track/${t.id}`)) ? tr("Lien copié") : tr("Copie impossible")) },
+      ] }] : [{ ...like, label: isLiked ? tr("Ne plus aimer") : tr("J'aime") }]),
       { sep: true },
-      { label: isLiked ? tr("Ne plus aimer") : tr("Aimer"), onclick: () => toggleLike(t.id, t) },
-      { label: tr("Ajouter à une playlist"), submenu: () => playlistChoices([t.id]) },
-      { sep: true },
+      ...listen,
+      { icon: "list-plus", label: tr("Ajouter à une playlist"), submenu: () => playlistChoices([t.id]) },
+      ...(t.album_id || several || t.artist_id ? [{ sep: true }] : []),
       // `histAs` : depuis la recherche, c'est l'artiste ou l'album ouvert qui rejoint l'historique (pas le titre, qui n'a pas été lancé).
-      (t.artists && t.artists.filter((a) => a.id).length > 1)
-        ? { label: tr("Aller à l'artiste"), submenu: async () => t.artists.filter((a) => a.id).map((a) => ({ label: a.name,
-            histAs: { t: "card", c: { kind: "artist", id: a.id, title: a.name, subtitle: tr("Artiste"), cover_url: null } },
-            onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "artist", id: a.id }); } })) }
-        : { label: tr("Aller à l'artiste"), disabled: !t.artist_id,
-            histAs: { t: "card", c: { kind: "artist", id: t.artist_id, title: (t.artists && t.artists[0] && t.artists[0].name) || t.artist, subtitle: tr("Artiste"), cover_url: null } },
-            onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "artist", id: t.artist_id }); } },
-      { label: tr("Aller à l'album"), disabled: !t.album_id,
+      ...(t.album_id ? [{ icon: "library", label: tr("Aller à l'album"),
         histAs: { t: "card", c: { kind: "album", id: t.album_id, title: t.album, subtitle: `Album · ${t.artist}`, cover_url: t.cover_url ?? null } },
-        onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "album", id: t.album_id }); } },
+        onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "album", id: t.album_id }); } }] : []),
+      ...(several
+        ? [{ icon: "singer", label: tr("Aller à l'artiste"), submenu: async () => t.artists.filter((a) => a.id).map((a) => ({ label: a.name,
+            histAs: { t: "card", c: { kind: "artist", id: a.id, title: a.name, subtitle: tr("Artiste"), cover_url: null } },
+            onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "artist", id: a.id }); } })) }]
+        : t.artist_id ? [{ icon: "singer", label: tr("Aller à l'artiste"),
+            histAs: { t: "card", c: { kind: "artist", id: t.artist_id, title: (t.artists && t.artists[0] && t.artists[0].name) || t.artist, subtitle: tr("Artiste"), cover_url: null } },
+            onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "artist", id: t.artist_id }); } }] : []),
       // Titre en cours de Flow seulement, comme sur iPhone.
-      ...(flowOn && t.id > 0 && t.id === current?.id ? [{ label: tr("Ne plus recommander"), submenu: async () => [
+      ...(flowOn && t.id > 0 && t.id === current?.id ? [{ sep: true }, { icon: "thumb-down", label: tr("Ne plus recommander"), submenu: async () => [
         { label: disliked.has(t.id) ? tr("Ce titre  ✓") : tr("Ce titre"), onclick: () => toggleDislike(t) }, { sep: true }, ...refuseArtists(t)] },
-      { label: tr("Personnaliser Flow…"), onclick: openFlowStyles }] : []),
-      { label: tr("Voir les crédits"), disabled: t.id <= 0, onclick: () => openCredits(t) },
-      { label: tr("Copier le lien"), disabled: t.id <= 0, onclick: async () => toast((await copyText(`https://www.deezer.com/track/${t.id}`)) ? tr("Lien copié") : tr("Copie impossible")) },
+      { icon: "sliders", label: tr("Personnaliser Flow…"), onclick: openFlowStyles }] : []),
     ];
   }
 
@@ -1492,6 +1528,7 @@ function start() {
   function withPick(items, pick) {
     return items.map((it) => (!it || it.sep || it.disabled ? it : {
       ...it,
+      top: it.top && withPick(it.top, pick),
       onclick: it.onclick && ((...a) => { pick(it.histAs); return it.onclick(...a); }),
       submenu: it.submenu && (async () => withPick(await it.submenu(), pick)),
     }));
@@ -1513,18 +1550,18 @@ function start() {
 
   // Menu d'une carte (accueil).
   function showCtx(e, c, onPick = null) {
-    const items = [{ label: onHome(c) ? tr("Retirer de l'accueil") : tr("Ajouter à l'accueil"), onclick: () => toggleHome(c) }, ...(SIDE_KINDS.has(c.kind) ? [sideToggleItem(c)] : [])];
+    const items = [{ icon: onHome(c) ? "pin-off" : "pin", label: onHome(c) ? tr("Retirer de l'accueil") : tr("Ajouter à l'accueil"), onclick: () => toggleHome(c) }, ...(SIDE_KINDS.has(c.kind) ? [sideToggleItem(c)] : [])];
     const top = stack[stack.length - 1];
     if (top && top.view === "library" && !e.target.closest?.("#side") && localStorage.getItem(libOrderKey(top.params.tab ?? "playlists"))) {
-      items.push({ sep: true }, { label: tr("Rétablir l'ordre d'origine"), onclick: () => { try { localStorage.removeItem(libOrderKey(top.params.tab ?? "playlists")); } catch { /* ignoré */ } paintSide(); redraw("library", top.params); } });
+      items.push({ sep: true }, { icon: "arrows", label: tr("Rétablir l'ordre d'origine"), onclick: () => { try { localStorage.removeItem(libOrderKey(top.params.tab ?? "playlists")); } catch { /* ignoré */ } paintSide(); redraw("library", top.params); } });
     }
     items.push(...coverMenu(c));
     // Lien deezer.com : une playlist privée ne s'ouvre que pour son propriétaire.
     if (["album", "playlist", "artist", "podcast"].includes(c.kind) && c.id > 0) {
       const path = c.kind === "podcast" ? "show" : c.kind;
-      items.push({ sep: true }, { label: tr("Copier le lien"), onclick: async () => toast((await copyText(`https://www.deezer.com/${path}/${c.id}`)) ? tr("Lien copié") : tr("Copie impossible")) });
+      items.push({ sep: true }, { icon: "link", label: tr("Copier le lien"), onclick: async () => toast((await copyText(`https://www.deezer.com/${path}/${c.id}`)) ? tr("Lien copié") : tr("Copie impossible")) });
     }
-    if (c.kind === "playlist" && c.owned) items.push({ sep: true }, { label: tr("Supprimer la playlist…"), danger: true, onclick: () => deletePlaylist(c) });
+    if (c.kind === "playlist" && c.owned) items.push({ sep: true }, { icon: "trash", label: tr("Supprimer la playlist…"), danger: true, onclick: () => deletePlaylist(c) });
     showMenu(e, onPick ? withPick(items, () => onPick({ t: "card", c })) : items);
   }
   document.addEventListener("click", () => { closeCtx(); document.querySelectorAll(".sort-menu").forEach((m) => m.remove()); });
@@ -1781,7 +1818,7 @@ function start() {
       let release = () => {};
       const save = h("button", { type: "submit", class: "btn primary" }, action);
       const close = (v) => { stopPreview(); overlay.remove(); release(); resolve(v); };
-      const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(null); } },
+      const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(null); } },
         h("form", { class: "modal-box mp3-box", onsubmit: (e) => {
           e.preventDefault();
           if (save.disabled) return;
@@ -2465,12 +2502,13 @@ function start() {
         h("span", { class: "pick-count" }, n > 1 ? tr("{0} titres", n) : n ? tr("1 titre") : tr("Aucun titre")),
         h("button", { type: "button", class: "mini-link", onclick: () => me.all() }, shown().every((id) => ids.has(id)) ? tr("Tout décocher") : tr("Tout cocher")),
         h("span", { class: "pick-sep" }),
-        button("play-next", tr("Écouter juste après"), () => {
+        button("play-next", tr("Lire ensuite"), () => {
           const ready = list.filter((t) => !unavailable(t));
           me.stop();
           if (ready.length) queueAdd(...ready); else toast(tr("Aucun de ces titres n'est encore disponible"));
         }),
         button("list-plus", tr("Ajouter à une playlist"), async (e) => {
+          e.stopPropagation(); // avant, ce même clic, arrivé à la page, refermait le menu aussitôt ouvert
           const at = e.currentTarget.getBoundingClientRect(), x = at.left, y = at.top - 8;
           try {
             const items = await playlistChoices(list.map((t) => t.id), () => me.stop());
@@ -2698,7 +2736,6 @@ function start() {
     saveNav();
     $("back").hidden = stack.length < 2;
     markSide();
-    if (entry.view !== "collection") setPageArt(null); // une page de titres pose la sienne une fois reçue
     const token = ++renderToken;
     picking?.stop();
     const root = $("view");
@@ -2709,7 +2746,15 @@ function start() {
     const r = { home, search, library, collection, page, settings, podcast, podcasts }[entry.view];
     Promise.resolve().then(() => r(root, entry.params, token, fromBack))
       // Sans animation (le défilement doux de la page partait du haut).
-      .then(() => { if (want && alive(token)) root.scrollTo({ top: want, behavior: "instant" }); })
+      .then((rest) => {
+        if (!want || !alive(token)) return;
+        const put = () => root.scrollTo({ top: want, behavior: "instant" });
+        put();
+        // Accueil encore trop court (recommandations en route) : sa place est retrouvée à leur arrivée, sauf si on a défilé
+        // entre-temps. Avant, il restait en haut.
+        const at = root.scrollTop;
+        if (at < want - 1) rest?.loaded?.then(() => { if (alive(token) && root.scrollTop === at) put(); });
+      })
       .catch((e) => {
         if (token !== renderToken) return;
         // Page vide ou en chargement : on affiche l'erreur avec un bouton pour réessayer (sinon on garde ce qui est déjà
@@ -2793,7 +2838,7 @@ function start() {
     if (!on && !listed) sideMine.pins.unshift({ kind: c.kind, id: c.id, title: c.title, subtitle: c.subtitle ?? "", cover_url: c.cover_url ?? null, owned: !!c.owned, key: c.key ?? "" });
     saveSide();
   }
-  const sideToggleItem = (c) => ({ label: onSide(c) ? tr("Retirer de la barre latérale") : tr("Ajouter à la barre latérale"), onclick: () => toggleSide(c) });
+  const sideToggleItem = (c) => ({ icon: "panel", label: onSide(c) ? tr("Retirer de la barre latérale") : tr("Ajouter à la barre latérale"), onclick: () => toggleSide(c) });
   let sideRight = false;
   try { sideRight = localStorage.getItem("side") === "right"; } catch { /* ignoré */ }
   const applySide = () => document.documentElement.classList.toggle("side-right", sideRight);
@@ -2811,8 +2856,8 @@ function start() {
   }
   // Clic droit sur une page, ou sur un endroit vide de la barre.
   function sideMenu(e, k = null) {
-    showMenu(e, [...(k ? [{ label: tr("Retirer de la barre latérale"), onclick: () => setSidePage(k, false) }] : []),
-      { label: tr("Modifier la barre latérale…"), onclick: () => openSettings("side") }]);
+    showMenu(e, [...(k ? [{ icon: "panel", label: tr("Retirer de la barre latérale"), onclick: () => setSidePage(k, false) }] : []),
+      { icon: "pencil", label: tr("Modifier la barre latérale…"), onclick: () => openSettings("side") }]);
   }
   $("side").addEventListener("contextmenu", (e) => { if (!e.defaultPrevented) sideMenu(e); });
   makeSortable($("tabs"), (from, to, after) => {
@@ -2841,31 +2886,6 @@ function start() {
     $("side-user").replaceChildren(profileAvatar(p, "side-avatar"), h("span", {}, p.name));
     $("side-user").title = profiles.length > 1 ? tr("Changer de profil") : p.name;
   }
-
-  // ---- Couleur d'ambiance : celle de la pochette de la page ouverte, sinon du titre en cours, sinon du thème. Le nouveau
-  // fond apparaît par-dessus l'ancien (seule l'opacité s'anime : rien n'est redessiné à chaque image), puis l'ancien part.
-  let pageArt = null, tintNow = null, tintAsk = 0;
-  const KIND_TINT = { loved: "#c22f63", mp3: "var(--bg)" /* fond uni */, flow: "#a238ff" };
-  function paintTint() {
-    if (document.hidden) return; // fenêtre cachée : la couleur est mise à jour au retour
-    const track = current ? trackCover(current) : null, art = pageArt ?? track, mine = ++tintAsk, strong = pageArt !== null;
-    // Image minuscule : elle ne sert qu'à lire la couleur.
-    const colorOf = (url) => (url ? coverColors(url.replace(/\/\d+x\d+-/, "/56x56-")).then((cols) => cols?.[0] ?? null) : Promise.resolve(null));
-    colorOf(track).then((c) => { if (mine === tintAsk) $("dock").style.setProperty("--t", c ?? "transparent"); });
-    const show = (color) => {
-      if (mine !== tintAsk || tintNow === `${color}${strong}`) return;
-      tintNow = `${color}${strong}`;
-      const host = $("ambient"), old = [...host.children];
-      const layer = color ? h("i", { class: strong ? "strong" : null, style: `--t:${color}` }) : h("i", { class: "plain" });
-      host.append(layer);
-      const clean = () => old.forEach((e) => e.remove());
-      layer.animate({ opacity: [0, 1] }, { duration: 600, easing: "ease-out" }).finished.then(clean, clean);
-    };
-    if (KIND_TINT[art]) show(KIND_TINT[art]); else colorOf(art).then(show);
-  }
-  // Après l'affichage de la page : elle ne l'attend pas.
-  const setPageArt = (art) => { if (pageArt === art) return; pageArt = art; setTimeout(paintTint, 60); };
-  document.addEventListener("visibilitychange", paintTint);
 
   // ---- Accueil
   // ---- Recommandations Deezer sur l'accueil : catégories activables et réordonnables.
@@ -2921,7 +2941,7 @@ function start() {
         const title = el?.querySelector("h2");
         if (title) {
           title.classList.add("menu-hint");
-          title.oncontextmenu = (e) => showMenu(e, [{ label: tr("Masquer « {0} » de l'accueil", RECO_LABEL[kind]), onclick: () => { reco.hidden.push(kind); saveReco(); paintReco(); } }]);
+          title.oncontextmenu = (e) => showMenu(e, [{ icon: "eye-off", label: tr("Masquer « {0} » de l'accueil", RECO_LABEL[kind]), onclick: () => { reco.hidden.push(kind); saveReco(); paintReco(); } }]);
         }
         out.push(el);
       }
@@ -3026,9 +3046,15 @@ function start() {
     root.append(h("h1", { class: "page-title" }, tr("Accueil")), h("div", { id: "recap" }), h("div", { id: "home-items" }), h("div", { id: "reco" }));
     renderHomeItems();
     announceRecap(root.querySelector("#recap"), token);
-    if (recoAnyVisible()) { if (recoSections) paintReco(); loadReco(token); }
+    let rest = null;
+    if (recoAnyVisible()) {
+      if (recoSections) paintReco(); else rest = {};
+      const load = loadReco(token);
+      if (rest) rest.loaded = load; // la page est encore courte : voir `go`
+    }
 
     refreshPinCovers();
+    return rest;
   }
 
   // ---- Recherche
@@ -3141,9 +3167,9 @@ function start() {
         const sub = e.t === "q" ? "" : e.t === "track" ? tr("Titre · {0}", e.track.artist) : subOf(e.c) || ({ artist: tr("Artiste"), album: "Album", playlist: "Playlist" }[e.c.kind] ?? "");
         const drop = () => { writeHist(readHist().filter((x) => histKey(x) !== k)); showHist(); };
         const ctx = (ev) => {
-          const rm = { label: tr("Retirer de l'historique"), onclick: drop };
+          const rm = { icon: "x", label: tr("Retirer de l'historique"), onclick: drop };
           const base = e.t === "track" ? trackMenu(e.track)
-            : e.t === "card" ? [{ label: onHome(e.c) ? tr("Retirer de l'accueil") : tr("Ajouter à l'accueil"), onclick: () => toggleHome(e.c) }] : [];
+            : e.t === "card" ? [{ icon: onHome(e.c) ? "pin-off" : "pin", label: onHome(e.c) ? tr("Retirer de l'accueil") : tr("Ajouter à l'accueil"), onclick: () => toggleHome(e.c) }] : [];
           showMenu(ev, [...base, ...(base.length ? [{ sep: true }] : []), rm]);
         };
         // Titre en cours : marqué sur sa pochette (assombrie, barres animées), comme dans la file.
@@ -3408,10 +3434,7 @@ function start() {
     const cv = document.createElement("canvas");
     cv.width = 1080; cv.height = 1920;
     const g = cv.getContext("2d");
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#a238ff";
-    const bg = g.createLinearGradient(0, 0, 0, 1920);
-    bg.addColorStop(0, accent); bg.addColorStop(0.62, "#14121c"); bg.addColorStop(1, "#0b0b0f");
-    g.fillStyle = bg; g.fillRect(0, 0, 1080, 1920);
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg"); g.fillRect(0, 0, 1080, 1920);
     const font = getComputedStyle(document.body).fontFamily;
     const text = (t, x, y, size, weight = 700, color = "#fff", max = 960) => {
       g.font = `${weight} ${size}px ${font}`; g.fillStyle = color;
@@ -3901,8 +3924,10 @@ function start() {
     paint(false);
     favoriteIds(kind).then((ids) => paint(ids.has(id)));
     b.onclick = async () => {
+      // Ce que montre le cœur décide. Avant, vide faute de liste (réseau, clic trop tôt), il retirait un album déjà gardé.
+      const on = !b.classList.contains("on");
       const ids = await favoriteIds(kind);
-      const on = !ids.has(id);
+      if (on && ids.has(id)) { paint(true); return; }
       on ? ids.add(id) : ids.delete(id);
       paint(on);
       const key = `${kind}:${id}`, gen = profileGen;
@@ -4022,7 +4047,6 @@ function start() {
     if (p.kind === "artist" || p.kind === "album") fillHistoryCover(p.kind, p.id, c.cover_url);
     refreshPins([{ kind: p.kind, id: p.id, key: p.key, title: c.title, cover_url: c.cover_url }]);
     if (c.kind === "loved") applyLoved(c.tracks, edits);
-    setPageArt(customCover(c) ?? c.cover_url ?? (KIND_TINT[c.kind] ? c.kind : null));
     if (c.kind === "artist") { renderArtist(root, c); return; }
     const dated = c.tracks.some((t) => t.added_at);
     let key = savedSort(c.kind, dated);
@@ -4162,9 +4186,9 @@ function start() {
       } : null,
     });
     // Sa propre playlist : on peut en retirer un titre depuis son menu.
-    const extraMenu = c.kind === "mp3" ? (t) => [{ sep: true }, { label: tr("Modifier…"), onclick: () => editMp3(t) },
-      { label: tr("Supprimer du compte…"), danger: true, onclick: async () => { if (await deleteMp3(t)) drop(t.id); } }]
-      : c.kind === "playlist" && c.owned ? (t) => [{ sep: true }, { label: tr("Retirer de cette playlist"), danger: true, onclick: async () => {
+    const extraMenu = c.kind === "mp3" ? (t) => [{ sep: true }, { icon: "pencil", label: tr("Modifier…"), onclick: () => editMp3(t) },
+      { icon: "trash", label: tr("Supprimer du compte…"), danger: true, onclick: async () => { if (await deleteMp3(t)) drop(t.id); } }]
+      : c.kind === "playlist" && c.owned ? (t) => [{ sep: true }, { icon: "minus-circle", label: tr("Retirer de cette playlist"), danger: true, onclick: async () => {
       try { await invoke("playlist_remove", { playlistId: c.id, trackIds: [t.id] }); drop(t.id); toast(tr("Retiré de « {0} »", titleOf(c))); }
       catch (e) { err(e); }
     } }] : null;
@@ -4200,7 +4224,7 @@ function start() {
           : h("p", { class: "hint" }, trText(c.subtitle)),
           // Un seul titre explicite suffit, comme chez Deezer.
           c.kind === "album" && c.tracks.some((t) => t.explicit) ? h("span", { class: "xp word" }, "EXPLICIT") : null,
-          h("h1", renamer(c) ? { title: tr("Clic droit : renommer"), oncontextmenu: (e) => showMenu(e, [{ label: tr("Renommer…"), onclick: renamer(c) }]) } : {}, titleOf(c)),
+          h("h1", renamer(c) ? { title: tr("Clic droit : renommer"), oncontextmenu: (e) => showMenu(e, [{ icon: "pencil", label: tr("Renommer…"), onclick: renamer(c) }]) } : {}, titleOf(c)),
           c.kind !== "artist" && c.tracks.length ? h("p", { class: "hint detail-sum" }, tracksSummary(c.tracks, c.release_date)) : null,
           // Comme l'app Deezer : cœur (album), lien, et l'aléatoire en grand à droite. Avant, « Lecture », « Aléatoire » et
           // « Copier le lien » en gros boutons (la recherche dans la liste est juste en dessous, avec le tri).
@@ -4336,7 +4360,6 @@ function start() {
     // Sans pochette : la pochette de remplacement (jamais celle du titre précédent).
     $("full-cover").src = art ? big(art) : FALLBACK_COVER;
     applyFullBg(art);
-    paintTint();
     // Seulement l'ancienne et la nouvelle ligne (avant : toutes les lignes de la page à chaque titre).
     document.querySelectorAll(".track.active").forEach((t) => { if (Number(t.dataset.tid) !== info.id) t.classList.remove("active"); });
     document.querySelectorAll(".mix-item.active").forEach((m) => { if (Number(m.dataset.tid) !== info.id) m.classList.remove("active"); });
@@ -4374,7 +4397,7 @@ function start() {
     if (first) requestAnimationFrame(() => { const x = previewMs; previewMs = null; if (x !== null) invoke("seek_preview", { ms: x }).catch(() => {}); });
   };
   const barW = { dock: 0, full: 0 };
-  let timeTimer = null, minimized = false, hiddenDoc = false, bgMode = false;
+  let timeTimer = null, hiddenDoc = false, bgMode = false;
   let recoStale = false; // écoute reçue fenêtre cachée ou grand lecteur ouvert : accueil et dernières écoutes à relire au retour
   function refreshStale() {
     if (!recoStale || bgMode || !$("full").hidden) return;
@@ -5081,19 +5104,15 @@ function start() {
   }
 
   // ------------------------------------------------------------ réglages : thèmes et fondu enchaîné
-  // `pat` : style du fond (halo de couleur, uni, grain, pointillés, rayures) ; `bg` sert à l'aperçu dans les réglages.
-  const THEMES = [
-    { id: "violet", name: tr("Violet"), color: "#a238ff", bg: "#0b0b0f", pat: "glow" }, { id: "ocean", name: tr("Océan"), color: "#3b9dff", bg: "#060d16", pat: "glow" },
-    { id: "rose", name: tr("Rose"), color: "#ff4f9a", bg: "#14070e", pat: "glow" }, { id: "emerald", name: tr("Émeraude"), color: "#22c58b", bg: "#06130e", pat: "glow" },
-    { id: "amber", name: tr("Ambre"), color: "#ff9f1c", bg: "#140d04", pat: "glow" }, { id: "midnight", name: tr("Minuit"), color: "#a238ff", bg: "#000000", pat: "glow" },
-    { id: "graphite", name: "Graphite", color: "#7d8aa3", bg: "#121315", pat: "flat" }, { id: "sable", name: tr("Sable"), color: "#d4955a", bg: "#15110d", pat: "grain" },
-    { id: "neon", name: tr("Néon"), color: "#00c2d6", bg: "#05080b", pat: "dots" }, { id: "encre", name: tr("Encre"), color: "#e5484d", bg: "#0c0c0c", pat: "lines" },
-  ];
-  const PAT_LABEL = { glow: tr("Dégradé"), flat: tr("Uni"), grain: "Grain", dots: tr("Pointillés"), lines: tr("Rayures") };
+  // Couleurs unies, écrites une seule fois dans style.css (voir « Thèmes »).
+  const THEMES = [["violet", tr("Violet")], ["vert", tr("Vert")], ["rouge", tr("Rouge")], ["rubis", tr("Rubis")], ["cyan", "Cyan"],
+    ["orange", "Orange"], ["indigo", "Indigo"], ["graphite", "Graphite"], ["glacier", "Glacier"], ["ocean", tr("Océan")]];
+  // Thème d'avant : le plus proche parmi les nouveaux. Sinon l'app repassait en violet après la mise à jour.
+  const OLD_THEMES = { emerald: "vert", rose: "rouge", encre: "rubis", neon: "cyan", amber: "orange", sable: "graphite" };
   let themeId = "violet", crossfade = 0, boostDb = 0; // amplification : aucune par défaut (+4 dB faisait saturer les morceaux mixés fort)
   try {
-    const t = localStorage.getItem("theme");
-    if (THEMES.some((x) => x.id === t)) themeId = t;
+    const saved = localStorage.getItem("theme"), t = OLD_THEMES[saved] ?? saved;
+    if (THEMES.some(([id]) => id === t)) themeId = t;
     const x = Number(localStorage.getItem("crossfade"));
     if (Number.isInteger(x) && x >= 0) crossfade = Math.min(10, x);
     const b = localStorage.getItem("boost");
@@ -5313,7 +5332,7 @@ function start() {
         h("img", { src: l.cover_url ?? FALLBACK_COVER, alt: "" }),
         h("div", { class: "rl-text" }, h("div", { class: "rl-title" }, l.title), h("div", { class: "rl-sub" }, l.artist)),
         h("span", { class: "rl-sub" }, listenedWhen(l.listened_at)))),
-        note ? h("p", { class: "hint" }, note) : null);
+        ...(note ? [h("p", { class: "hint" }, note)] : [])); // `replaceChildren` écrivait « null »
     };
     const load = async (force) => {
       const gen = profileGen;
@@ -5522,11 +5541,10 @@ function start() {
   }
   function appearanceTab(paint) {
     return [
-      setGroup(tr("Thème"), h("div", { class: "theme-grid", role: "radiogroup", "aria-label": tr("Thème") }, THEMES.map((t) =>
-        h("button", { class: "theme-tile", role: "radio", "aria-label": `${t.name} (${PAT_LABEL[t.pat]})`, "aria-checked": String(t.id === themeId),
-          onclick: () => { applyThemePreset(t.id); paint(); } },
-          h("span", { class: `theme-prev pat-${t.pat}`, style: `--a:${t.color};--b:${t.bg}` }),
-          h("span", { class: "theme-name" }, t.name))))),
+      setGroup(tr("Thème"), h("div", { class: "theme-grid", role: "radiogroup", "aria-label": tr("Thème") }, THEMES.map(([id, name]) =>
+        h("button", { class: "theme-tile", role: "radio", "aria-checked": String(id === themeId), onclick: () => { applyThemePreset(id); paint(); } },
+          h("span", { class: "theme-prev", "data-theme": id }),
+          h("span", { class: "theme-name" }, name))))),
       setGroup(tr("Général"),
         setRow("globe", tr("Langue"), radios(tr("Langue"), [["fr", "Français"], ["en", "English"]], (id) => LANG === id, (id) => { if (id !== LANG) setLang(id); })),
         setRow("house", tr("Page au lancement"), radios(tr("Page au lancement"), [["home", tr("Accueil")], ["search", tr("Rechercher")], ["library", tr("Bibliothèque")], ["last", tr("Dernière ouverte")]],
@@ -5775,7 +5793,7 @@ function start() {
   }
   // Refaite au plus une fois par jour tant que l'app reste ouverte (souvent des semaines) ; sans réponse : 10 minutes après.
   async function autoUpdate() {
-    if (!updateAuto || document.hidden || Date.now() - updateAt < (updateState === "failed" ? 600000 : 86400000)) return;
+    if (!updateAuto || document.hidden || minimized || Date.now() - updateAt < (updateState === "failed" ? 600000 : 86400000)) return;
     await checkUpdate();
     if (update) announceUpdate();
   }
@@ -5814,7 +5832,7 @@ function start() {
       h("div", { class: "modal-actions" },
         h("button", { type: "button", class: "btn glass", onclick: close }, tr("Plus tard")),
         h("button", { type: "button", class: "btn primary", onclick: () => { close(); invoke("open_update").catch(err); } }, tr("Mettre à jour"))));
-    const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(); } }, box);
+    const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(); } }, box);
     overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
     document.body.append(overlay);
     release = trapFocus(overlay);
@@ -6056,7 +6074,7 @@ function start() {
     if (!e.defaultPrevented && !e.target.closest("input, textarea, #lyrics, .diag-log")) e.preventDefault();
   });
   // Menu du titre en cours : clic droit sur la barre du bas ou le lecteur, ou bouton « … ».
-  const currentMenuItems = () => [...trackMenu(current), { label: tr("Enregistrer la pochette"), disabled: !trackCover(current), onclick: () => saveCover(current) }];
+  const currentMenuItems = () => [...trackMenu(current), ...(trackCover(current) ? [{ sep: true }, { icon: "image", label: tr("Enregistrer la pochette"), onclick: () => saveCover(current) }] : [])];
   const currentMenu = (e) => { if (current) showMenu(e, currentMenuItems()); else e.preventDefault(); };
   $("dock-now").addEventListener("contextmenu", currentMenu);
   $("full-cover").addEventListener("contextmenu", currentMenu);
@@ -6086,7 +6104,11 @@ function start() {
   const volIcon = (v) => (v === 0 ? "volume-x" : v < 50 ? "volume-1" : "volume-2");
   const VOL_LABEL = (v) => (v === 0 ? tr("Rétablir le son") : tr("Couper le son"));
   let volTouched = 0; // dernier geste de l'utilisateur sur un curseur de volume
+  let volKept = 0;
   function paintVolume(v) { // v : 0..100
+    // Niveau à remettre, même coupé depuis une autre fenêtre (avant : 50 %). Tenu une seconde : un curseur glissé à zéro n'y compte pas.
+    clearTimeout(volKept);
+    if (v > 0) volKept = setTimeout(() => { lastVolume = v; }, 1000);
     if (volPopEl) { const i = volPopEl.querySelector("input"); if (i && document.activeElement !== i) i.value = String(v); }
     for (const [slider, mute] of [["volume", "mute"], ["fvolume", "fmute"]]) {
       $(slider).value = v;
@@ -6232,6 +6254,8 @@ function start() {
   // Pochette seule dans une petite fenêtre au premier plan ; la fenêtre principale se réduit en attendant.
   $("full-mini").onclick = (e) => {
     e.stopPropagation();
+    // Dernière écoute pas encore relancée : le lecteur n'a pas de titre à montrer, la petite fenêtre s'ouvrait vide.
+    if (pendingRestore) { toast(tr("Lance d'abord la lecture.")); return; }
     const go = () => invoke("open_cover_window").catch(err);
     if (osFullscreen) setOsFullscreen(false).then(go, go); else go();
   };
@@ -6283,6 +6307,7 @@ function start() {
         f.classList.add("instant");
         f.classList.remove("open");
         f.hidden = true;
+        placeToast();
         nameShared(false);
         refreshStale();
       });
@@ -6290,7 +6315,7 @@ function start() {
       $("dock-now").focus({ preventScroll: true });
     } else {
       f.classList.remove("open");
-      fullTimer = setTimeout(() => { f.hidden = true; $("dock-now").focus({ preventScroll: true }); refreshStale(); }, 360);
+      fullTimer = setTimeout(() => { f.hidden = true; placeToast(); $("dock-now").focus({ preventScroll: true }); refreshStale(); }, 360);
     }
   }
   $("dock-now").onclick = openFull;
@@ -6328,7 +6353,7 @@ function start() {
     try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
     forgetAccountLocalData();
     try { await invoke("logout"); } catch (e) { err(e); }
-    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); disliked.clear(); setPageArt(null); paintTint(); showLogin(); }
+    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); disliked.clear(); showLogin(); }
 
   // Déconnexion : rien du compte ne reste sur cet ordinateur, comme sur iPhone : éléments épinglés à l'accueil, ordre de la
   // Bibliothèque, historique de recherche, noms et pochettes choisis ici. Avant, le compte suivant les retrouvait.
@@ -6359,11 +6384,12 @@ function start() {
 
   // ------------------------------------------------------------ démarrage
   (async () => {
-    applyTheme(await invoke("load_theme"));
+    try { applyTheme(await invoke("load_theme")); } catch (e) { themeError = e; }
     // Abonnements aux événements demandés tous ensemble, puis attendus une fois. Avant, une douzaine d'aller-retours
     // vers Rust attendus l'un après l'autre avant la connexion (écran de démarrage plus long).
     const subs = [], on = (name, fn) => subs.push(listen(name, fn));
     on("theme://changed", (e) => applyTheme(e.payload));
+    on("theme://error", (e) => badTheme(e.payload));
     // Un titre lancé autrement (Flow, mix, touches média…) : la dernière écoute en attente est abandonnée. Avant, l'appui
     // suivant sur pause la relançait à la place, et elle n'était plus jamais sauvegardée.
     on("player://track", (e) => { pendingRestore = null; setTrack(e.payload); sendMediaCover(e.payload); });
@@ -6423,7 +6449,6 @@ function start() {
       paintFlow();
       try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
       current = null; queueTracks = []; queueIndex = 0;
-      paintTint();
       closeVolPop(); closeCtx();
       if (!$("full").hidden) closeFull();
       closeQueue();
@@ -6434,7 +6459,10 @@ function start() {
       refreshRowIcons();
     });
     on("upload://progress", (e) => upload?.paint(e.payload));
-    on("window://state", (e) => { minimized = !!e.payload; setBg(); lyricsCatchUp(); });
+    on("window://state", (e) => {
+      minimized = !!e.payload; setBg(); lyricsCatchUp();
+      if (!minimized) { autoUpdate(); if (!IS_MAC) checkHandsFree(); }
+    });
     // Barre déplacée dans le mini-lecteur sans relâcher : la nôtre suit en direct (le son, lui, ne saute qu'au relâchement).
     on("player://seek-preview", (e) => {
       const { ms, src } = e.payload;

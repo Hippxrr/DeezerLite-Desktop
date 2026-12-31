@@ -2,7 +2,7 @@
 html, body.cover-win { height: 100%; margin: 0; overflow: hidden; background: transparent; }
 body.cover-win { position: relative; user-select: none; -webkit-user-select: none; }
 /* Coins arrondis comme un widget : tout est découpé par le cadre. */
-.frame { position: absolute; inset: 0; overflow: hidden; background: #111; border-radius: clamp(12px, 7vmin, 24px);
+.frame { position: absolute; inset: 0; overflow: hidden; background: #111; border-radius: 8px;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); }
 
 #art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; cursor: grab; }

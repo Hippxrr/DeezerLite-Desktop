@@ -330,6 +330,14 @@ async fn close_cover_window(app: AppHandle, reopen: bool) {
     }
 }
 
+/// Taille et place de la fenêtre pochette, gardées pour les prochains lancements.
+fn save_cover_shape(app: &AppHandle) {
+    let Some(shape) = COVER_SHAPE.lock().ok().and_then(|g| *g) else { return };
+    if let Ok(bytes) = serde_json::to_vec(&shape) {
+        let _ = std::fs::write(config_dir(app).join(COVER_SHAPE_FILE), bytes);
+    }
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
@@ -448,7 +456,12 @@ async fn lyrics(state: State<'_, AppState>, id: i64, sources: Vec<String>, query
         unreachable = match found {
             Ok(Some(l)) => return Ok(Some(l)),
             Err(e) if sources.len() == 1 => return Err(e.into()),
-            Err(dz_api::DeezerError::Http(h)) if h.is_connect() || h.is_timeout() || h.is_request() => Some(dz_api::DeezerError::Http(h)),
+            // En panne ou trop sollicité (5xx, 429), réponse illisible : injoignable aussi, l'essai suivant peut réussir.
+            Err(dz_api::DeezerError::Http(h))
+                if h.is_connect() || h.is_timeout() || h.is_request() || h.is_decode() || h.status().is_some_and(|s| s.is_server_error() || s.as_u16() == 429) =>
+            {
+                Some(dz_api::DeezerError::Http(h))
+            }
             _ => unreachable,
         };
     }
@@ -1756,7 +1769,7 @@ async fn subscribe_progress(
             // Fenêtre fermée (mini-lecteur détruit) ou abonnement remplacé : le suivi s'arrête.
             if !progress_sub_alive(&label, gen) || app.get_webview_window(&label).is_none() { break; }
             let msg = Progress {
-                position_ms: p.shared.position_ms.load(Ordering::Relaxed),
+                position_ms: p.shared.position_now(),
                 duration_ms: p.shared.duration_ms.load(Ordering::Relaxed),
                 playing: p.shared.playing.load(Ordering::Relaxed),
                 sent_at_ms: now_ms(),
@@ -2136,6 +2149,7 @@ fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.emit("window://state", false); // cachée par la croix : la page se réveille
         #[cfg(not(target_os = "macos"))]
         {
             // Réduite depuis longtemps, Windows ne la remettait pas toujours au premier plan (il bloque le vol de focus) :
@@ -2556,14 +2570,16 @@ fn main() {
             }
             // Windows, croix de la fenêtre principale : cachée au lieu d'être détruite, et détruite seulement après 5 min sans être
             // rouverte. Avant, la rouvrir depuis l'icône rechargeait toute l'interface (une seconde environ). La mémoire de
-            // la page est rendue au-delà de 5 min, une fois la musique en pause : c'est la page qui enregistre la file et la
-            // position. Avant, détruite pendant l'écoute, plus rien n'était enregistré.
+            // la page est rendue au-delà de 5 min, une fois le lecteur vide : c'est la page qui enregistre la file et la
+            // position. Avant, détruite en pause, l'écoute reprise depuis l'icône n'était plus enregistrée.
             // Sans icône dans la zone de notification (elle n'a pas pu être créée) : la croix ferme l'app, comme avant. Cachée,
             // la fenêtre ne se rouvrait par rien, et la musique continuait 5 min sans fenêtre.
             if cfg!(not(target_os = "macos")) && window.label() == "main" && TRAY_OK.load(Ordering::Relaxed) {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    // La page se met en veille. Avant, WebView2 la croyait visible : barre, animations et paroles tournaient pour rien.
+                    let _ = window.emit("window://state", true);
                     let gen = MAIN_HIDES.fetch_add(1, Ordering::Relaxed) + 1;
                     let w = window.clone();
                     tauri::async_runtime::spawn(async move {
@@ -2572,7 +2588,7 @@ fn main() {
                             if MAIN_HIDES.load(Ordering::Relaxed) != gen || w.is_visible().unwrap_or(true) {
                                 return;
                             }
-                            if !w.state::<AppState>().player.shared.playing.load(Ordering::Relaxed) {
+                            if w.state::<AppState>().player.current().is_none() {
                                 let _ = w.destroy();
                                 return;
                             }
@@ -2585,11 +2601,7 @@ fn main() {
             }
             // Fenêtre pochette fermée : sa taille et sa place sont gardées pour les prochains lancements.
             if window.label() == COVER_LABEL && matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(shape) = COVER_SHAPE.lock().ok().and_then(|g| *g) {
-                    if let Ok(bytes) = serde_json::to_vec(&shape) {
-                        let _ = std::fs::write(config_dir(window.app_handle()).join(COVER_SHAPE_FILE), bytes);
-                    }
-                }
+                save_cover_shape(window.app_handle());
             }
             if window.label() == COVER_LABEL && matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
                 if let (Ok(size), Ok(pos)) = (window.inner_size(), window.outer_position()) {
@@ -2774,7 +2786,7 @@ fn main() {
                         changed.await;
                     }
                     let playing = p.shared.playing.load(Ordering::Relaxed);
-                    let pos = Duration::from_millis(p.shared.position_ms.load(Ordering::Relaxed));
+                    let pos = Duration::from_millis(p.shared.position_now());
                     // Windows extrapole lui-même la position : inutile de la renvoyer si rien n'a changé (>2 s d'écart).
                     let key = (playing, pos.as_secs() / 2);
                     if last == Some(key) && !playing {
@@ -2863,8 +2875,10 @@ fn main() {
                     show_main(app);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = app;
+            // Quitter avec la fenêtre pochette ouverte ne passe pas par sa fermeture : sa forme était oubliée.
+            if matches!(event, tauri::RunEvent::Exit) {
+                save_cover_shape(app);
+            }
             // Fermer la fenêtre détruit la WebView (gros poste de RAM) ; l'audio continue dans Rust.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() && TRAY_OK.load(Ordering::Relaxed) {

@@ -230,7 +230,10 @@ function setTrack(t) {
 }
 function setPlaying(p) { playing = p; setIcon($("toggle"), p ? "pause" : "play"); }
 const volIcon = (v) => (v === 0 ? "volume-x" : v < 50 ? "volume-1" : "volume-2");
+let volKept = 0;
 function paintVolume(v) {
+  clearTimeout(volKept); // niveau à remettre après une coupure : voir main.js
+  if (v > 0) volKept = setTimeout(() => { lastVolume = v; }, 1000);
   $("volume").value = v;
   $("volume").style.setProperty("--p", `${v}%`);
   setIcon($("mute"), volIcon(v));

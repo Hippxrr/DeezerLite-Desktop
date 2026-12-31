@@ -7,7 +7,7 @@
     "withGlobalTauri": true,
     "macOSPrivateApi": true,
     "windows": [
-      { "label": "main", "title": "Deezer Lite", "width": 1000, "height": 640, "minWidth": 720, "minHeight": 520, "decorations": true, "maximized": true, "backgroundColor": "#0b0b0f", "dragDropEnabled": false, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-sync --no-pings" }
+      { "label": "main", "title": "Deezer Lite", "width": 1000, "height": 640, "minWidth": 720, "minHeight": 520, "decorations": true, "maximized": true, "backgroundColor": "#111013", "dragDropEnabled": false, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-sync --no-pings" }
     ],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.dzcdn.net; media-src blob:; connect-src ipc: http://ipc.localhost"

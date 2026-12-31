@@ -83,6 +83,8 @@ pub struct Shared {
     /// dans dz-core).
     pub preparing: AtomicBool,
     pub position_ms: AtomicU64,
+    /// Dernière position notée pendant la lecture, et à quel moment (voir `position_now`).
+    noted: Mutex<Option<(u64, Instant)>>,
     pub duration_ms: AtomicU64,
     pub playing: AtomicBool,
     pub current_id: AtomicI64,
@@ -104,6 +106,16 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Position entendue maintenant. Le moteur ne note `position_ms` que toutes les 250 ms : lue telle quelle, elle a un retard qui
+    /// change à chaque lecture. Avant, l'interface reculait parfois de 0,2 s, et les paroles d'une ligne. Pas plus de 500 ms ajoutées :
+    /// c'est tout ce que le tampon de sortie contient.
+    pub fn position_now(&self) -> u64 {
+        let pos = self.position_ms.load(Ordering::Relaxed);
+        // Position posée depuis par un saut ou un arrêt : c'est elle qui compte, telle quelle.
+        let noted = self.noted.lock().ok().and_then(|n| *n).filter(|&(p, _)| p == pos && self.playing.load(Ordering::Relaxed));
+        noted.map_or(pos, |(_, at)| pos + (at.elapsed().as_secs_f32() * 1000.0).min(500.0) as u64)
+    }
+
     /// Le système signale une autre sortie par défaut : le moteur la vérifie 0,6 s après ce signal (voir `watch_output`).
     pub fn default_output_changed(&self) {
         if let Ok(mut at) = self.default_changed.lock() {
@@ -120,6 +132,7 @@ impl Default for Shared {
             skip_asked: AtomicBool::new(false),
             preparing: AtomicBool::new(false),
             position_ms: AtomicU64::new(0),
+            noted: Mutex::new(None),
             duration_ms: AtomicU64::new(0),
             playing: AtomicBool::new(false),
             current_id: AtomicI64::new(0),
@@ -1450,6 +1463,17 @@ impl Worker {
     }
 
     fn set_paused(&mut self, p: bool) {
+        // Là où le son s'arrête vraiment. Avant, la dernière position notée, jusqu'à 250 ms plus tôt : les paroles reculaient.
+        if p && self.shared.playing.load(Ordering::Relaxed) {
+            if let (Some(o), Some(front)) = (&self.out, self.segments.front().filter(|s| self.announced == Some(s.seq))) {
+                let played = o.ctl.played.load(Ordering::Relaxed).saturating_sub(self.played_base);
+                let pos = front.start_ms + played.saturating_sub(front.start_sample) * 1000 / (o.rate as u64 * o.channels as u64).max(1);
+                self.shared.position_ms.store(pos, Ordering::Relaxed);
+            }
+        }
+        if let Ok(mut noted) = self.shared.noted.lock() {
+            *noted = None;
+        }
         self.shared.paused.store(p, Ordering::Relaxed);
         let something = self.cur.is_some() || !self.segments.is_empty();
         self.shared.playing.store(!p && something, Ordering::Relaxed);
@@ -1527,6 +1551,12 @@ impl Worker {
         }
         match cmd {
             Cmd::Load { id, src, ext } => {
+                // Autre titre : la position repart de zéro (un titre en échec était relancé à celle de l'ancien). Même
+                // titre rechargé (reprise après coupure) : sa position est gardée pour y revenir.
+                // Même sans sortie audio : rebranchée, le titre demandé partait à la position de l'ancien.
+                if id != self.shared.current_id.load(Ordering::Relaxed) {
+                    self.shared.position_ms.store(0, Ordering::Relaxed);
+                }
                 if !self.ensure_output() {
                     // Aucune sortie (seul casque débranché…) : le titre demandé ne joue pas, l'ancien n'est pas gardé (une
                     // reprise le relançait alors que l'écran montrait le nouveau), et plus d'« en lecture » sans son.
@@ -1544,11 +1574,6 @@ impl Worker {
                 self.next = None;
                 self.flush();
                 self.announced = None;
-                // Autre titre : la position repart de zéro (un titre en échec était relancé à celle de l'ancien). Même
-                // titre rechargé (reprise après coupure) : sa position est gardée pour y revenir.
-                if id != self.shared.current_id.load(Ordering::Relaxed) {
-                    self.shared.position_ms.store(0, Ordering::Relaxed);
-                }
                 // Lecture demandée : la pause d'avant est finie, même si l'ouverture échoue. Avant, elle restait notée, et la nouvelle
                 // tentative annoncée n'arrivait jamais. Une pause demandée pendant l'ouverture, elle, est notée après.
                 self.shared.paused.store(false, Ordering::Relaxed);
@@ -1955,6 +1980,9 @@ impl Worker {
         }
         let pos = front.start_ms + played.saturating_sub(front.start_sample) * 1000 / per_ms;
         self.shared.position_ms.store(pos, Ordering::Relaxed);
+        if let Ok(mut noted) = self.shared.noted.lock() {
+            *noted = Some((pos, Instant::now()));
+        }
         self.shared.playing.store(!self.shared.paused.load(Ordering::Relaxed), Ordering::Relaxed);
 
         // Fin : plus de décodeur, plus de suivant, ring buffer entièrement joué.
@@ -2243,6 +2271,43 @@ mod tests {
         ready.store(true, Ordering::Relaxed);
         w.next_block(48_000, 2);
         assert!(w.incoming.is_some());
+    }
+
+    /// Position lue entre deux notes du moteur : elle avance avec le son. En pause ou après un saut : telle quelle.
+    #[test]
+    fn the_position_keeps_moving_between_two_notes() {
+        let sh = Shared::default();
+        let note = |age: u64| {
+            sh.position_ms.store(10_000, Ordering::Relaxed);
+            *sh.noted.lock().unwrap() = Instant::now().checked_sub(Duration::from_millis(age)).map(|at| (10_000, at));
+        };
+        note(200);
+        assert_eq!(sh.position_now(), 10_000, "en pause");
+        sh.playing.store(true, Ordering::Relaxed);
+        assert!((10_200..10_300).contains(&sh.position_now()));
+        note(5_000);
+        assert_eq!(sh.position_now(), 10_500, "moteur bloqué : pas plus que le tampon");
+        sh.position_ms.store(60_000, Ordering::Relaxed);
+        assert_eq!(sh.position_now(), 60_000, "après un saut");
+    }
+
+    /// Pause entre deux notes du moteur : la position est celle du son déjà joué.
+    #[test]
+    fn a_pause_keeps_the_exact_position() {
+        let (_tx, rx) = mpsc::channel();
+        let (events, _rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut w = Worker::new(rx, events, Arc::new(Shared::default()));
+        if !w.ensure_output() {
+            return; // pas de périphérique
+        }
+        w.segments.push_back(Segment { seq: 0, id: 7, start_sample: 0, start_ms: 0, duration_ms: 60_000 });
+        w.announced = Some(0);
+        w.shared.playing.store(true, Ordering::Relaxed);
+        w.shared.position_ms.store(1_800, Ordering::Relaxed);
+        let o = w.out.as_ref().unwrap();
+        o.ctl.played.store(w.played_base + 2 * o.rate as u64 * o.channels as u64, Ordering::Relaxed);
+        w.set_paused(true);
+        assert_eq!(w.shared.position_now(), 2_000);
     }
 
     /// Saut refusé par le réseau : l'endroit demandé est gardé pour la relance. Fichier abîmé, ou flux annulé par l'app : non.

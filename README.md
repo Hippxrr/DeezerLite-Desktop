@@ -188,7 +188,7 @@ layout = "normal"          # normal | mini | borderless
 
 [vars]
 accent = "#a238ff"
-bg = "#0b0b0f"
+bg = "#111013"
 ```
 
 ---
