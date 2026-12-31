@@ -2018,6 +2018,50 @@ function start() {
   }
 
 
+  // Après un glissement : le relâchement ne doit pas déclencher l'ouverture de la carte.
+  function swallowClick() {
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    window.addEventListener("click", swallow, true);
+    setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+  }
+
+  // Rangée horizontale qu'on attrape à la souris pour la faire défiler ; lâchée en mouvement, elle continue sur son élan. Au doigt
+  // et au pavé tactile, le système le fait déjà. Rien n'est écouté hors d'un appui.
+  function dragScroll(row) {
+    let coast = 0;
+    row.addEventListener("dragstart", (e) => e.preventDefault()); // sinon l'image partait avec la souris
+    row.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.pointerType !== "mouse" || row.scrollWidth <= row.clientWidth) return;
+      const x0 = e.clientX, left = row.scrollLeft, stop = new AbortController(), on = (type, f) => window.addEventListener(type, f, { signal: stop.signal });
+      let moved = false, x = x0, at = e.timeStamp, speed = 0; // pixels par milliseconde
+      const end = (ev) => {
+        stop.abort();
+        if (!moved) return;
+        document.body.classList.remove("sorting");
+        if (ev.type === "pointerup") swallowClick();
+        if (ev.timeStamp - at > 60 || matchMedia("(prefers-reduced-motion: reduce)").matches) return; // immobile avant d'être lâchée
+        let last = performance.now(), pos = row.scrollLeft;
+        const step = (now) => {
+          const dt = Math.min(now - last, 40);
+          last = now; pos -= speed * dt; speed *= 0.996 ** dt; row.scrollLeft = pos;
+          if (Math.abs(speed) > 0.03 && pos > 0 && pos < row.scrollWidth - row.clientWidth) coast = requestAnimationFrame(step);
+        };
+        coast = requestAnimationFrame(step);
+        // Clic (une flèche de la rangée) ou molette : ils ont la main sur l'élan.
+        for (const type of ["pointerdown", "wheel"]) window.addEventListener(type, () => cancelAnimationFrame(coast), { once: true, capture: true, passive: true });
+      };
+      on("pointermove", (ev) => {
+        if (!ev.buttons) { end(ev); return; } // relâchée hors de la fenêtre
+        if (!moved && Math.abs(ev.clientX - x0) < 7) return;
+        if (!moved) { moved = true; document.body.classList.add("sorting"); }
+        const dt = ev.timeStamp - at;
+        if (dt > 0) { speed = speed * 0.4 + ((ev.clientX - x) / dt) * 0.6; x = ev.clientX; at = ev.timeStamp; }
+        row.scrollLeft = left - (ev.clientX - x0);
+      });
+      on("pointerup", end); on("pointercancel", end); on("blur", end);
+    });
+  }
+
   // ---- Glisser-déposer maison (pointeur) : plus fiable que le glisser-déposer natif de la fenêtre sous Windows.
   // `container` contient des `.card` portant `data-key` ; `onMove(deKey, versKey, apres)` est appelé au relâchement.
   // `sel` et `scroller` : ce qui se glisse et ce qui défile (barre latérale : ses entrées, sa liste).
@@ -2079,10 +2123,7 @@ function start() {
       s.el.style.removeProperty("--dx"); s.el.style.removeProperty("--dy");
       document.body.classList.remove("sorting");
       clearMarks();
-      // Le relâchement ne doit pas déclencher l'ouverture de la carte.
-      const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
-      window.addEventListener("click", swallow, true);
-      setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      swallowClick();
       if (apply && s.over) onMove(s.el.dataset.key, s.over.dataset.key, s.after);
     };
     // Page redessinée pendant le glissement : le tri est annulé proprement (la page restait « en tri » : curseur, sélection).
@@ -2157,7 +2198,7 @@ function start() {
         saveHome();
         renderHomeItems();
       });
-    }
+    } else dragScroll(row);
     return h("section", { class: "shelf fade-in" }, title ? shelfHead(title, row) : null, row);
   }
   // Titre d'une rangée, et deux flèches pour la faire défiler à la souris (au survol ; éteintes au bout). Avant, sans molette
@@ -2895,6 +2936,7 @@ function start() {
       h("div", { class: "mix-grid" }, cards.map((c) => h("button", { class: "mix-item" + (current && current.id === c.id ? " active" : ""), "data-tid": c.id, onclick: () => openCard(c) },
         h("img", { src: c.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy" }),
         h("div", { class: "mix-text" }, h("div", { class: "mix-title" }, c.title), h("div", { class: "mix-sub" }, c.subtitle)))));
+    dragScroll(grid);
     return h("section", { class: "shelf fade-in" }, shelfHead(title, grid), grid);
   }
   // Accueil en liste : une section de recommandations en liste, limitée aux 6 premiers éléments (bouton pour voir le reste).
@@ -2981,8 +3023,7 @@ function start() {
       h("span", { class: "recap-txt" }, h("b", {}, tr("{0}, c'est bouclé !", name.charAt(0).toUpperCase() + name.slice(1))), h("small", {}, tr("Viens voir ce que tu as le plus écouté")))));
   }
   async function home(root, _p, token) {
-    const hour = new Date().getHours();
-    root.append(h("h1", { class: "page-title" }, hour >= 18 || hour < 5 ? tr("Bonsoir") : tr("Bonjour")), h("div", { id: "recap" }), h("div", { id: "home-items" }), h("div", { id: "reco" }));
+    root.append(h("h1", { class: "page-title" }, tr("Accueil")), h("div", { id: "recap" }), h("div", { id: "home-items" }), h("div", { id: "reco" }));
     renderHomeItems();
     announceRecap(root.querySelector("#recap"), token);
     if (recoAnyVisible()) { if (recoSections) paintReco(); loadReco(token); }

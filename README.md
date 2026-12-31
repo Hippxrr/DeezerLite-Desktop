@@ -2,7 +2,7 @@
 
 # 🎧 Deezer Lite · Desktop
 
-![Version](https://img.shields.io/badge/version-3.1.1-a238ff)
+![Version](https://img.shields.io/badge/version-3.2.0-a238ff)
 ![Windows](https://img.shields.io/badge/Windows-WebView2-0078D4)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri&logoColor=white)
@@ -32,7 +32,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) (recommended), or [build it yourself](#-building) (newest code, may have bugs) |
 | **Install** | Windows installer or macOS `.dmg`. Neither is signed: see [Install](#-install) for the first launch |
 | **Language** | English and French |
-| **Version** | 3.1.1, the same on both systems |
+| **Version** | 3.2.0, the same on both systems |
 | **Identifier** | `dev.local.deezerlite` |
 | **Built with** | Rust, Tauri 2, HTML, CSS and JavaScript |
 
@@ -363,7 +363,7 @@ themselves when there is no output.
 
 ### Versioning
 
-The version is **3.1.1**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
+The version is **3.2.0**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
 
 Pushing an annotated `vX.Y.Z` tag that matches it builds both apps, then publishes them together as a release with the tag's
 message as its notes (`git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt`). A regular push never publishes anything.

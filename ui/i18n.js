@@ -274,8 +274,6 @@ const EN = {
   "Voir les {0} autre{1}": "Show {0} more",
   "Recommandations indisponibles : {0}": "Recommendations unavailable: {0}",
   "Rien à afficher ici.": "Nothing to show here.",
-  "Bonsoir": "Good evening",
-  "Bonjour": "Hello",
   "{0}, c'est bouclé !": "{0} is a wrap!",
   "Viens voir ce que tu as le plus écouté": "Come see what you listened to most",
   "Dernière sortie": "Latest release",
