@@ -4888,9 +4888,9 @@ function start() {
   }
   // Décalage des paroles de LRCLIB, en millisecondes (négatif : plus tôt). La copie gardée reste telle quelle : le réglage
   // changé vaut aussitôt, sans rien redemander.
-  let lrclibShift = 400;
+  let lrclibShift = -100;
   try {
-    const saved = Number(localStorage.getItem("lrclib_shift") ?? 400);
+    const saved = Number(localStorage.getItem("lrclib_shift") ?? -100);
     if (Number.isInteger(saved)) lrclibShift = Math.max(-2000, Math.min(2000, saved));
   } catch { /* ignoré */ }
   function setLrclibShift(ms) {
