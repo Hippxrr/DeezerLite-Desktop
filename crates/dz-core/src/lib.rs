@@ -71,7 +71,8 @@ pub type DecryptorFactory = Arc<dyn Fn(i64) -> Option<Arc<dyn ChunkDecryptor>> +
 #[derive(Debug, Clone)]
 pub enum PlayerCmd {
     /// Lance une file de titres (les infos affichables voyagent avec : pas de requête par titre), lancée depuis `context`.
-    PlayQueue { tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext> },
+    /// `ordered` : dernière écoute reprise, déjà dans son ordre aléatoire ; elle n'est pas mélangée de nouveau.
+    PlayQueue { tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext>, ordered: bool },
     /// Lance le Flow : une file « infinie » qui se renouvelle toute seule (Deezer n'en renvoie que 12 à la fois).
     PlayFlow { tracks: Vec<TrackInfo>, context: Option<ListenContext> },
     /// (interne) Nouveaux titres du Flow reçus en arrière-plan ; liste vide = la demande a échoué.
@@ -725,7 +726,7 @@ impl Actor {
 
     /// Remplace la file et lance le titre `index`. `flow` est noté avant le chargement du titre : abandonné par « suivant »,
     /// il ne l'était jamais, et le Flow s'arrêtait après ses premiers titres.
-    async fn play_queue(&mut self, tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext>, flow: bool) {
+    async fn play_queue(&mut self, tracks: Vec<TrackInfo>, index: usize, context: Option<ListenContext>, flow: bool, ordered: bool) {
         self.context = context;
         if let Ok(mut s) = self.snap.lock() {
             s.context = self.context.clone();
@@ -738,7 +739,8 @@ impl Actor {
         self.seed_infos(tracks);
         self.original.clear();
         self.retries = 0;
-        if self.shuffle {
+        // Avant, une file reprise était mélangée une 2e fois : l'ordre affiché changeait, et des titres déjà écoutés revenaient.
+        if self.shuffle && !ordered {
             self.apply_shuffle(true);
         }
         self.reset_prefetch();
@@ -760,7 +762,7 @@ impl Actor {
                 if tracks.is_empty() {
                     return;
                 }
-                self.play_queue(tracks, 0, context, true).await;
+                self.play_queue(tracks, 0, context, true, false).await;
             }
             PlayerCmd::EnrichMany { infos } => {
                 for info in infos {
@@ -846,21 +848,21 @@ impl Actor {
                 self.emit_queue();
                 self.enrich_ahead();
             }
-            PlayerCmd::PlayQueue { tracks, index, context } => {
+            PlayerCmd::PlayQueue { tracks, index, context, ordered } => {
                 if tracks.is_empty() {
                     return;
                 }
                 // Flow repris au lancement de l'app (file gardée, partie du Flow) : il se renouvelle comme avant. Avant, il
                 // s'arrêtait après les titres gardés.
                 let flow = context.as_ref().and_then(|c| c.page()).is_some_and(|(kind, _)| kind == "flow");
-                self.play_queue(tracks, index, context, flow).await;
+                self.play_queue(tracks, index, context, flow, ordered).await;
             }
             PlayerCmd::QueueAdd { tracks, next } => {
                 if tracks.is_empty() {
                     return;
                 }
                 if self.queue.is_empty() {
-                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context: None })).await;
+                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context: None, ordered: false })).await;
                 }
                 let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
                 self.added.extend(ids.iter().copied());
@@ -886,7 +888,7 @@ impl Actor {
                     return;
                 }
                 if self.queue.is_empty() {
-                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context })).await;
+                    return Box::pin(self.on_cmd(PlayerCmd::PlayQueue { tracks, index: 0, context, ordered: false })).await;
                 }
                 let cur = self.queue[self.index.min(self.queue.len() - 1)];
                 // L'écoute en cours garde le contexte noté à son départ ; les suivantes viennent de cette page.
@@ -2268,7 +2270,7 @@ mod tests {
         }
         assert!(a.flow);
         for (kind, flow) in [("album", false), ("flow", true)] {
-            let mut play = Box::pin(a.on_cmd(PlayerCmd::PlayQueue { tracks: vec![track(-1)], index: 0, context: ListenContext::from_page(kind, 7) }));
+            let mut play = Box::pin(a.on_cmd(PlayerCmd::PlayQueue { tracks: vec![track(-1)], index: 0, context: ListenContext::from_page(kind, 7), ordered: false }));
             let _ = futures_now(&mut play);
             drop(play);
             assert_eq!(a.flow, flow, "{kind}");
@@ -2719,7 +2721,7 @@ mod tests {
             let mut a = actor(vec![], 0);
             let (tx, mut rx) = mpsc::channel(4);
             tx.send(PlayerCmd::Seek { ms: 60_000 }).await.unwrap();
-            let play = PlayerCmd::PlayQueue { tracks: vec![track(first), track(-2)], index: 0, context: None };
+            let play = PlayerCmd::PlayQueue { tracks: vec![track(first), track(-2)], index: 0, context: None, ordered: false };
             a.run_cmd(play, &mut rx).await;
             while let Ok(c) = rx.try_recv() {
                 a.on_cmd(c).await;
@@ -2815,6 +2817,20 @@ mod tests {
         a.apply_shuffle(false);
         assert_eq!(a.queue, ids, "ordre d'origine rétabli");
         assert_eq!(a.queue[a.index], cur, "on reste sur le même titre");
+    }
+
+    /// Dernière écoute reprise, aléatoire allumé : même ordre, même place. Autre file lancée : mélangée.
+    #[tokio::test]
+    async fn a_resumed_queue_keeps_its_shuffled_order() {
+        let ids: Vec<i64> = (1..=50).map(|i| -i).collect();
+        for ordered in [true, false] {
+            let mut a = actor(vec![-1], 0);
+            a.shuffle = true;
+            let tracks = ids.iter().map(|&id| track(id)).collect();
+            a.on_cmd(PlayerCmd::PlayQueue { tracks, index: 20, context: None, ordered }).await;
+            assert_eq!((a.queue == ids, a.index), (ordered, if ordered { 20 } else { 0 }));
+            assert_eq!(a.queue[a.index], -21, "le titre demandé");
+        }
     }
 
     #[tokio::test]

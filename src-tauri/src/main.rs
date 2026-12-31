@@ -58,12 +58,12 @@ struct AppState {
 // ---------- Commandes : fire-and-forget, retour immédiat ----------
 
 /// `from` : page d'où la lecture part (`["album", id]`, `["playlist", id]`, `["artist", id]`), envoyée à Deezer avec
-/// chaque écoute (voir `ListenContext`).
+/// chaque écoute (voir `ListenContext`). `ordered` : dernière écoute reprise dans son ordre (voir `PlayerCmd::PlayQueue`).
 #[tauri::command]
-fn play_queue(state: State<'_, AppState>, tracks: Vec<TrackInfo>, index: usize, from: Option<(String, i64)>) -> Result<(), IpcError> {
+fn play_queue(state: State<'_, AppState>, tracks: Vec<TrackInfo>, index: usize, from: Option<(String, i64)>, ordered: Option<bool>) -> Result<(), IpcError> {
     PLAY_GEN.fetch_add(1, Ordering::SeqCst);
     let context = from.and_then(|(kind, id)| dz_api::ListenContext::from_page(&kind, id));
-    Ok(state.player.send(PlayerCmd::PlayQueue { tracks, index, context })?)
+    Ok(state.player.send(PlayerCmd::PlayQueue { tracks, index, context, ordered: ordered.unwrap_or(false) })?)
 }
 
 /// Page d'où vient la file en cours (`["album", id]`…, comme pour `play_queue`), gardée par la page avec la dernière
@@ -1097,7 +1097,7 @@ async fn play_track_mix(state: State<'_, AppState>, id: i64) -> Result<(), IpcEr
         return Ok(());
     }
     let context = dz_api::ListenContext::from_page("trackmix", id);
-    Ok(launch(&state.player, play, PlayerCmd::PlayQueue { tracks, index: 0, context })?)
+    Ok(launch(&state.player, play, PlayerCmd::PlayQueue { tracks, index: 0, context, ordered: false })?)
 }
 
 /// Titre lancé depuis la recherche : son mix (titres du même style) ajouté à la suite, comme l'app Deezer. Appelé une

@@ -4687,7 +4687,7 @@ function start() {
     // Titre gardé à sa toute fin (file écoutée jusqu'au bout) : il repart du début. Avant, la reprise y sautait et rien ne
     // jouait : il fallait un 2e appui.
     if (t.duration_s && ms + 2000 >= t.duration_s * 1000) ms = 0;
-    pendingRestore = { tracks: q.tracks, index: q.index, ms, from: q.from ?? null, name: q.name ?? null };
+    pendingRestore = { tracks: q.tracks, index: q.index, ms, from: q.from ?? null, name: q.name ?? null, shuffle };
     queueName = pendingRestore.name;
     queueTracks = q.tracks; queueIndex = q.index;
     setTrack(t);
@@ -4720,7 +4720,7 @@ function start() {
     const index = change(tracks, r.index);
     if (!tracks[index]) return;
     const same = tracks[index].id === r.tracks[r.index].id;
-    pendingRestore = { tracks, index, ms: same ? r.ms : 0, from: r.from, name: r.name };
+    pendingRestore = { ...r, tracks, index, ms: same ? r.ms : 0 };
     queueTracks = tracks; queueIndex = index;
     storeQueue(tracks, index, r.from, r.name);
     saveWholeQueueSoon();
@@ -4764,8 +4764,9 @@ function start() {
     // Refusée (pas de réseau…) : la dernière écoute reste reprenable. Avant, elle était oubliée et l'appui suivant sur
     // lecture ne faisait plus rien.
     // Épisodes de la file reprise : chacun repart où il en était (le titre gardé, lui, à la position gardée).
+    // Dans l'ordre affiché, sauf si l'aléatoire vient d'être allumé : là, la file est mélangée.
     resumeEpisodes(step === 0 ? r.tracks.filter((_, i) => i !== index) : r.tracks).then(() =>
-      askPlay("play_queue", { tracks: r.tracks, index, from: r.from }, () => (step === 0 && r.ms > 1000 ? invoke("seek", { ms: r.ms }) : null),
+      askPlay("play_queue", { tracks: r.tracks, index, from: r.from, ordered: r.shuffle === shuffle }, () => (step === 0 && r.ms > 1000 ? invoke("seek", { ms: r.ms }) : null),
         () => { if (!pendingRestore) pendingRestore = r; }, r.name));
   }
 
