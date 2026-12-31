@@ -1076,6 +1076,26 @@ async fn play_flow(state: State<'_, AppState>) -> Result<(), IpcError> {
     Ok(launch(&state.player, play, PlayerCmd::PlayFlow { tracks, context })?)
 }
 
+/// Artiste refusé : la suite du Flow est redemandée, le titre en cours continue.
+#[tauri::command]
+async fn renew_flow(state: State<'_, AppState>) -> Result<(), IpcError> {
+    let tracks = state.api.flow().await?;
+    Ok(state.player.send(PlayerCmd::FlowRenew { tracks })?)
+}
+
+/// « Je n'aime pas » : Deezer ne recommande plus ce titre, ou cet artiste (`artist`) ; ou de nouveau (`banned` faux).
+#[tauri::command]
+async fn ban(state: State<'_, AppState>, id: i64, artist: bool, banned: bool) -> Result<(), IpcError> {
+    if artist { state.api.ban_artist(id, banned).await? } else { state.api.ban_track(id, banned).await? }
+    Ok(())
+}
+
+/// Titres et artistes refusés, ici ou dans l'app officielle.
+#[tauri::command]
+async fn refused(state: State<'_, AppState>) -> Result<dz_api::RefusedList, IpcError> {
+    Ok(state.api.refused().await?)
+}
+
 #[tauri::command]
 async fn open_collection(state: State<'_, AppState>, kind: String, id: u64) -> Result<Collection, IpcError> {
     // La playlist « Coups de cœur » ouverte par son numéro (recherche, épingle d'avant…) : la page Titres aimés.
@@ -1954,6 +1974,45 @@ fn config_dir(app: &AppHandle) -> PathBuf {
     app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+const RELEASES: &str = "https://github.com/Hippxrr/DeezerLite-Desktop/releases";
+/// Installateur de la nouvelle version trouvée (voir `check_update`) ; vide : la page des versions.
+static UPDATE_FILE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+#[derive(Serialize)]
+struct Update {
+    version: String,
+    notes: String,
+}
+
+/// Version plus récente publiée sur GitHub, avec ses nouveautés ; `None` : l'app est à jour.
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Update>, IpcError> {
+    let r = state.api.latest_release().await?;
+    if !dz_api::is_newer(&r.version, &app.package_info().version.to_string()) {
+        return Ok(None);
+    }
+    let kind = if cfg!(target_os = "macos") { ".dmg" } else { "-setup.exe" };
+    let file = r.files.into_iter().find(|f| f.starts_with(RELEASES) && f.ends_with(kind));
+    if let Ok(mut u) = UPDATE_FILE.lock() {
+        *u = file.unwrap_or_default();
+    }
+    Ok(Some(Update { version: r.version, notes: r.notes }))
+}
+
+/// Télécharge cet installateur avec le navigateur. L'adresse ne vient pas de la page : elle ne peut rien ouvrir d'autre.
+#[tauri::command]
+fn open_update() -> Result<(), IpcError> {
+    let file = UPDATE_FILE.lock().map(|u| u.clone()).unwrap_or_default();
+    let url = if file.is_empty() { format!("{RELEASES}/latest") } else { file };
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| IpcError::Other(e.to_string()))
+}
+
 /// Version de l'application (celle du setup installé).
 #[tauri::command]
 fn app_version(app: AppHandle) -> String {
@@ -2687,7 +2746,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_version, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            app_version, check_update, open_update, renew_flow, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile

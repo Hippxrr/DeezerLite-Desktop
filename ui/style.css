@@ -1146,3 +1146,24 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .artist-hero-text { position: absolute; left: 32px; right: 32px; bottom: 26px; z-index: 1; color: #fff; }
 .artist-hero-text h1 { font-size: 64px; margin: 0; line-height: 1.02; }
 .artist-hero-text p { margin: 6px 0 0; font-weight: 600; opacity: .85; }
+
+/* « Je n'aime pas » : seulement en Flow, à la place de répéter. */
+html:not(.flow-on) #fdislike { display: none; }
+#fdislike.on .ic { fill: currentColor; }
+/* Titres et artistes refusés */
+.refused-box { width: min(560px, calc(100% - 48px)); }
+.refused { max-height: 56vh; overflow-y: auto; }
+.refused h4 { margin: 10px 4px 6px; }
+.dz-thumb.round { border-radius: 50%; }
+.dz-name small { display: block; color: var(--muted); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+/* Nouvelle version */
+.set-group + .set-plain { margin-top: 28px; }
+.update-box { width: min(480px, calc(100% - 48px)); outline: none; }
+.update-ver { margin: -8px 0 0; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
+.update-notes { max-height: 46vh; overflow-y: auto; padding: 14px 16px; border-radius: 16px; background: rgba(255, 255, 255, .06); font-size: 13px; line-height: 1.5; user-select: text; }
+.update-notes p { margin: 0 0 8px; font-weight: 700; }
+.update-notes .title { color: var(--accent); }
+.update-notes .bullet { position: relative; padding-left: 16px; font-weight: 400; }
+.update-notes .bullet::before { content: "•"; position: absolute; left: 2px; color: var(--accent); }
+.update-ctl { display: flex; align-items: center; gap: 14px; }
+.update-ctl .hint { margin: 0; }

@@ -101,6 +101,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Playlists**: create, rename or delete yours, add or remove tracks, change their cover on Deezer. Playlists of more than
   2,000 tracks load in full.
 - **Your own MP3s**: upload them to your Deezer account, trim them, edit their title, artist, album and cover.
+- **Flow**: stop recommending a track or an artist, and undo it from the list of what you refused. It is saved on your Deezer
+  account.
 - **Official stats**: Deezer's monthly recap, My Deezer Year and your latest listens.
 - **Stats since the beginning**: every listen Deezer has kept. The app requests your data file from Deezer, fetches it once it is
   ready (often several days), or imports the one received by email, then works everything out on your computer: listening time,
@@ -117,6 +119,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 ### On your computer
 
+- **New versions**: a window tells you when one is out, with what changed (can be turned off).
 - **Media keys and system media controls**.
 - **Tray icon** on Windows, **menu bar icon** on macOS, with a small player.
 - **Keeps playing with the window closed**: the app stays in the tray or the menu bar. On Windows, the interface is also removed
@@ -135,6 +138,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
   settings, or pick one of them for a track.
 - **Sign-in** happens on Deezer's own page, or by pasting an `arl` cookie: the app never asks for your password. It keeps only
   that session cookie, in the Windows Credential Manager or the macOS keychain.
+- **The update check** asks GitHub for the latest release, nothing more: when the app opens, then once a day at most while it stays
+  open (it can be turned off in the settings), or when you ask for it.
 - **Listen reports** are sent to Deezer like the official apps do: they feed your history and your stats.
 
 ---

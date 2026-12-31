@@ -352,7 +352,7 @@ pub(crate) fn vs(v: &Value, k: &str) -> String {
     }
 }
 
-fn vi(v: &Value, k: &str) -> i64 {
+pub(crate) fn vi(v: &Value, k: &str) -> i64 {
     vs(v, k).parse().unwrap_or(0)
 }
 

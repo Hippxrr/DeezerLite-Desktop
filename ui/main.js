@@ -71,6 +71,7 @@ const ICONS = {
   "chevron-left": ["line", '<path d="m15 18-6-6 6-6"/>'],
   list: ["line", '<path d="M9 6h12"/><path d="M9 12h12"/><path d="M9 18h12"/><circle class="f" cx="4" cy="6" r="1.6"/><circle class="f" cx="4" cy="12" r="1.6"/><circle class="f" cx="4" cy="18" r="1.6"/>'],
   lyrics: ["line", '<path d="M14 14a2 2 0 0 0 2-2V8h-2"/><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M8 14a2 2 0 0 0 2-2V8H8"/>'],
+  "thumb-down": ["line", '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>'],
   sliders: ["line", '<path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/>'],
   minus: ["line", '<path d="M5 12h14"/>'],
   plus: ["line", '<path d="M5 12h14"/><path d="M12 5v14"/>'],
@@ -271,7 +272,7 @@ function start() {
     noteAccount([info.user_id]);
     // Autre compte qu'avant (session expirée, puis nouvelle connexion) : rien de l'ancien compte ne reste.
     if (sessionInfo && sessionInfo.user_id !== info.user_id) {
-      profileGen++; liked.clear(); forgetPlaylists(); recoSections = null; recentCache = null; profiles = []; profilesKnown = false;
+      profileGen++; liked.clear(); disliked.clear(); forgetPlaylists(); recoSections = null; recentCache = null; profiles = []; profilesKnown = false;
       favorites.album = favorites.artist = null; // avant, les cœurs des albums et artistes de l'ancien compte restaient
     }
     sessionInfo = info; sessionCheck = "";
@@ -410,7 +411,7 @@ function start() {
       saveProfileId(p.id);
       profiles = await invoke("profiles").catch(() => profiles);
       // Tout ce qui venait du profil d'avant est rechargé : titres aimés, playlists, recommandations, vue affichée.
-      liked.clear();
+      liked.clear(); disliked.clear();
       loadLiked();
       forgetPlaylists(); myPlaylists().catch(() => {});
       recoSections = null;
@@ -1360,6 +1361,9 @@ function start() {
       { label: "Aller à l'album", disabled: !t.album_id,
         histAs: { t: "card", c: { kind: "album", id: t.album_id, title: t.album, subtitle: `Album · ${t.artist}`, cover_url: t.cover_url ?? null } },
         onclick: () => { $("full").hidden || closeFull(); go("collection", { kind: "album", id: t.album_id }); } },
+      // Titre en cours de Flow seulement, comme sur iPhone.
+      ...(flowOn && t.id > 0 && t.id === current?.id ? [{ label: "Ne plus recommander", submenu: async () => [
+        { label: disliked.has(t.id) ? "Ce titre  ✓" : "Ce titre", onclick: () => toggleDislike(t) }, { sep: true }, ...refuseArtists(t)] }] : []),
       { label: "Copier le lien", disabled: t.id <= 0, onclick: async () => toast((await copyText(`https://www.deezer.com/track/${t.id}`)) ? "Lien copié" : "Copie impossible") },
     ];
   }
@@ -2064,8 +2068,54 @@ function start() {
     });
     refreshFullHeart();
   }
+  // ---- « Je n'aime pas », en Flow : titre suivant tout de suite, et Deezer ne recommande plus ce titre, ou cet artiste.
+  const disliked = new Set(); // titres refusés depuis l'ouverture de la fenêtre
+  function paintDislike() {
+    const b = $("fdislike");
+    b.classList.toggle("on", !!current && disliked.has(current.id));
+    b.disabled = !(current?.id > 0); // MP3 importé
+  }
+  let refusing = false; // double-clic : refus et annulation partaient ensemble, sans ordre garanti chez Deezer
+  // Revenu sur le titre, un second clic annule le refus.
+  async function toggleDislike(t) {
+    if (refusing) return;
+    refusing = true;
+    const banned = !disliked.has(t.id);
+    const mark = (on) => { if (on) disliked.add(t.id); else disliked.delete(t.id); paintDislike(); };
+    mark(banned);
+    // Flow déjà passé au titre suivant pendant que le menu était ouvert : rien à sauter.
+    if (banned && current?.id === t.id) invoke("next").catch(err);
+    try {
+      await invoke("ban", { id: t.id, artist: false, banned });
+      toast(banned ? "Flow ne proposera plus ce titre" : "Flow pourra reproposer ce titre");
+    } catch (e) { mark(!banned); err(e); }
+    refusing = false;
+  }
+  const creditedArtists = (t) => {
+    const known = (t.artists || []).filter((a) => a.id);
+    return known.length || !t.artist_id ? known : [{ id: t.artist_id, name: t.artist }];
+  };
+  async function refuseArtist(a) {
+    const his = (t) => creditedArtists(t).some((x) => x.id === a.id);
+    // Au premier titre d'un autre artiste, choisi dans la file. Pas d'après `current` une fois la suite renouvelée : le nouveau
+    // titre, encore en chargement, n'y est pas, et il serait sauté aussi.
+    if (current && his(current)) {
+      const to = queueTracks.findIndex((t, i) => i > queueIndex && !his(t));
+      (to < 0 ? invoke("next") : invoke("queue_play", { index: to, id: queueTracks[to].id })).catch(err);
+    }
+    try {
+      await invoke("ban", { id: a.id, artist: true, banned: true });
+      toast(`Flow ne proposera plus ${a.name}`);
+    } catch (e) { err(e); return; }
+    if (!flowOn) return;
+    // Sans réponse : l'artiste est refusé quand même, seuls les quelques titres déjà reçus restent.
+    invoke("renew_flow").catch(logErr);
+  }
+  const refuseArtists = (t) => creditedArtists(t).map((a) => ({ label: a.name, onclick: () => refuseArtist(a) }));
+
   // Cœur du grand lecteur seulement (changement de titre : les cœurs des lignes ne changent pas).
   function refreshFullHeart() {
+    paintDislike();
     const fh = $("fheart");
     if (current) { fh.dataset.id = current.id; const on = liked.has(current.id); setIcon(fh, on ? "heart-fill" : "heart"); fh.classList.toggle("on", on); }
   }
@@ -4895,6 +4945,129 @@ function start() {
     return row;
   }
 
+
+  // Titres et artistes refusés, ici ou dans l'app officielle : « Autoriser » annule le refus tout de suite.
+  function openRefused() {
+    let release = () => {};
+    const close = () => { overlay.remove(); release(); };
+    const body = h("div", { class: "refused" });
+    const button = h("button", { type: "button", class: "btn glass", onclick: close }, "Fermer");
+    const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(); } },
+      h("div", { class: "modal-box refused-box", role: "dialog", "aria-label": "Titres et artistes refusés" },
+        h("h3", {}, "Titres et artistes refusés"), body, h("div", { class: "modal-actions" }, button)));
+    const draw = (list) => {
+      const section = (title, items, artist) => (items.length ? [h("h4", {}, title), ...items.map((it) => {
+        const row = h("div", { class: "dz-row" },
+          h("img", { class: "dz-thumb" + (artist ? " round" : ""), src: it.picture ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
+          h("span", { class: "dz-name" }, it.title, it.subtitle ? h("small", {}, it.subtitle) : null),
+          h("div", { class: "dz-actions" }, h("button", { class: "btn glass", onclick: () => allow(it) }, "Autoriser")));
+        // Retiré tout de suite ; remis à sa place si Deezer refuse.
+        const allow = async () => {
+          const place = items.indexOf(it);
+          items.splice(place, 1);
+          if (items.length) row.remove(); else draw(list);
+          try {
+            await invoke("ban", { id: it.id, artist, banned: false });
+            if (!artist && disliked.delete(it.id)) paintDislike();
+          } catch (e) { items.splice(place, 0, it); draw(list); err(e); }
+        };
+        return row;
+      })] : []);
+      const rows = [...section("Artistes", list.artists, true), ...section("Titres", list.tracks, false)];
+      body.replaceChildren(...(rows.length ? rows : [h("p", { class: "hint" }, "Rien ici pour l'instant")]));
+    };
+    const load = () => {
+      body.replaceChildren(h("p", { class: "hint" }, "Chargement…"));
+      invoke("refused").then(draw).catch((e) => {
+        logErr(e);
+        body.replaceChildren(h("p", { class: "hint" }, friendly(e)), h("button", { class: "btn glass", onclick: load }, "Réessayer"));
+      });
+    };
+    overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+    document.body.append(overlay);
+    release = trapFocus(overlay);
+    button.focus();
+    load();
+  }
+
+  // ---- Nouvelle version sur GitHub : l'app n'est dans aucun magasin, rien d'autre ne prévient. Comme sur iPhone : une
+  // vérification à l'ouverture (réglable), une fenêtre quand une version sort, et un rappel 5 jours après « Plus tard ».
+  let updateAuto = true, update = null, updateState = "", updateAt = 0;
+  try { updateAuto = localStorage.getItem("update_auto") !== "0"; } catch { /* ignoré */ }
+  async function checkUpdate() {
+    // Au plus une demande par minute (10 s après un échec) : GitHub refuse au-delà de 60 par heure.
+    if (updateState === "checking" || Date.now() - updateAt < (updateState === "failed" ? 10000 : 60000)) return;
+    // L'onglet Infos seulement : redessiner un autre onglet couperait un curseur en train d'être glissé.
+    const repaint = () => { if (settingsTab === "info" && document.getElementById("settings")) settingsPaint?.(); };
+    updateState = "checking";
+    repaint();
+    // Sans réponse : dit dans les Réglages, pas noté comme un incident de l'app.
+    try { update = await invoke("check_update"); updateState = "current"; } catch { updateState = "failed"; }
+    updateAt = Date.now();
+    repaint();
+  }
+  // Refaite au plus une fois par jour tant que l'app reste ouverte (souvent des semaines) ; sans réponse : 10 minutes après.
+  async function autoUpdate() {
+    if (!updateAuto || document.hidden || Date.now() - updateAt < (updateState === "failed" ? 600000 : 86400000)) return;
+    await checkUpdate();
+    if (update) announceUpdate();
+  }
+  function announceUpdate() {
+    let told = null;
+    try { told = JSON.parse(localStorage.getItem("update_told")); } catch { /* ignoré */ }
+    if (told?.version === update.version && Date.now() < told.remind) return;
+    // Démarrage en cours, ou une autre fenêtre ouverte : on attend, sans l'interrompre.
+    if (!$("splash").hidden || document.getElementById("modal")) setTimeout(announceUpdate, 600); else showUpdate();
+  }
+  // Texte de la release, ligne par ligne : « - » devient une puce, sa suite en retrait la rejoint, et une ligne soulignée de
+  // tirets est un titre.
+  function noteLines(notes) {
+    const out = [];
+    for (const raw of notes.split(/\r?\n/)) {
+      const line = raw.trim(), last = out[out.length - 1];
+      if (!line) continue;
+      if (/^-+$/.test(line)) { if (last) last.kind = "title"; }
+      else if (line.startsWith("- ")) out.push({ kind: "bullet", text: line.slice(2) });
+      else if (raw.startsWith(" ") && last?.kind === "bullet") last.text += ` ${line}`;
+      else out.push({ kind: "", text: line });
+    }
+    return out;
+  }
+  function showUpdate() {
+    let release = () => {};
+    const { version, notes } = update;
+    const close = () => {
+      overlay.remove(); release();
+      try { localStorage.setItem("update_told", JSON.stringify({ version, remind: Date.now() + 5 * 86400000 })); } catch { /* ignoré */ }
+    };
+    const box = h("div", { class: "modal-box update-box", role: "dialog", "aria-label": "Mise à jour disponible", tabindex: "-1" },
+      h("h3", {}, "Mise à jour disponible"),
+      h("p", { class: "update-ver" }, `${appVersion} → ${version}`),
+      notes ? h("div", { class: "update-notes", tabindex: "0" }, noteLines(notes).map((l) => h("p", { class: l.kind }, l.text))) : null,
+      h("div", { class: "modal-actions" },
+        h("button", { type: "button", class: "btn glass", onclick: close }, "Plus tard"),
+        h("button", { type: "button", class: "btn primary", onclick: () => { close(); invoke("open_update").catch(err); } }, "Mettre à jour")));
+    const overlay = h("div", { id: "modal", onclick: (e) => { if (e.target === overlay) close(); } }, box);
+    overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+    document.body.append(overlay);
+    release = trapFocus(overlay);
+    box.focus(); // aucun bouton choisi d'office : la fenêtre arrive seule, une touche déjà en route ne doit rien lancer
+  }
+  function updateGroup(paint) {
+    const said = { checking: "Recherche…", current: "À jour", failed: "Pas de réponse" }[updateState];
+    return setGroup("Mises à jour",
+      setRow("Vérifier automatiquement", null,
+        h("button", { class: "switch", role: "switch", "aria-checked": String(updateAuto), "aria-label": "Vérifier automatiquement",
+          onclick: () => {
+            updateAuto = !updateAuto;
+            try { localStorage.setItem("update_auto", updateAuto ? "1" : "0"); } catch { /* ignoré */ }
+            paint();
+          } })),
+      update ? setRow(`Deezer Lite ${update.version} disponible`, null, h("button", { class: "btn primary", onclick: showUpdate }, "Mettre à jour"))
+        : setRow("Rechercher les mises à jour", null, h("div", { class: "update-ctl" }, said ? h("span", { class: "hint" }, said) : null,
+          h("button", { class: "btn glass", disabled: updateState === "checking", onclick: checkUpdate }, "Rechercher"))));
+  }
+
   function audioTab(paint) {
     if (deviceList === null && !deviceLoading) {
       deviceLoading = true;
@@ -4992,6 +5165,8 @@ function start() {
               paint();
             } })),
       ),
+      setGroup("Flow",
+        setRow("Titres et artistes refusés", null, h("button", { class: "btn glass", onclick: openRefused }, "Voir"))),
       setGroup("Paroles",
         // Glisser pour changer l'ordre, comme la file. Avant, Deezer toujours en premier et des choix « 2e source », « 3e source ».
         ...lyricsOrder.map((s, i) => lyricsSourceRow(s, i, paint)),
@@ -5046,7 +5221,7 @@ function start() {
         : settingsTab === "home" ? homeTab(paint)
         : settingsTab === "audio" ? audioTab(paint)
         : settingsTab === "session" ? [h("div", { class: "set-plain" }, sessionSection(paint))]
-        : [h("div", { class: "set-plain" }, infoSection(paint))];
+        : [updateGroup(paint), h("div", { class: "set-plain" }, infoSection(paint))];
       page.replaceChildren(
         h("h1", { class: "page-title set-h1" }, "Réglages"),
         h("div", { class: "set-layout" }, nav, h("div", { class: "set-content" }, h("h2", { class: "set-h2" }, title), ...body)));
@@ -5085,6 +5260,8 @@ function start() {
     if (top) redraw(top.view, top.params); // recharge la vue courante
   });
   if (!navigator.onLine) $("offline").hidden = false;
+  document.addEventListener("visibilitychange", autoUpdate);
+  autoUpdate();
 
   // ------------------------------------------------------------ câblage
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { stack.length = 0; go(b.dataset.view); }));
@@ -5194,6 +5371,8 @@ function start() {
   $("volume").oninput = $("fvolume").oninput = onVolumeInput;
   document.addEventListener("click", (e) => { if (!e.target.closest(".vol-pop")) closeVolPop(); });
   $("fheart").onclick = () => current && toggleLike(current.id, current);
+  $("fdislike").onclick = () => current && toggleDislike(current);
+  $("fdislike").oncontextmenu = (e) => showMenu(e, [{ note: "Ne plus recommander" }, ...refuseArtists(current)]);
   // Ouverture/fermeture animées. Avec les View Transitions (Chromium/WebView2), la pochette et le titre
   // de la barre du bas se transforment en ceux du lecteur ; sinon, repli sur des transitions CSS.
   const canMorph = typeof document.startViewTransition === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -5365,7 +5544,7 @@ function start() {
     try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
     forgetAccountLocalData();
     try { await invoke("logout"); } catch (e) { err(e); }
-    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); showLogin(); };
+    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); disliked.clear(); showLogin(); };
 
   // Déconnexion : rien du compte ne reste sur cet ordinateur, comme sur iPhone : éléments épinglés à l'accueil, ordre de la
   // Bibliothèque, historique de recherche, noms et pochettes choisis ici. Avant, le compte suivant les retrouvait.
