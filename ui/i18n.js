@@ -654,6 +654,7 @@ const EN = {
   "Aucune": "None",
   "Jusqu'à {0}": "Up to {0}",
   "Rangées de l'accueil": "Home rows",
+  "Écouté récemment sans les épinglés": "Recently played without pinned items",
   "Déplacer {0}": "Move {0}",
   "Autoriser": "Allow",
   "Titres et artistes refusés": "Refused tracks and artists",

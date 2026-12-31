@@ -166,19 +166,10 @@ function iconEl(name, cls = "big-ic") {
   return e;
 }
 
-// Pochette de remplacement (icône de document générique d'Apple, en violet) pour tout ce qui n'a pas d'image.
+// Pochette de remplacement pour tout ce qui n'a pas d'image : une note grise, presque transparente pour suivre chaque thème.
+// Avant, une feuille violette en dégradé, quel que soit le thème.
 const FALLBACK_COVER = "data:image/svg+xml," + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-    <defs>
-      <linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d6b0ff"/><stop offset="1" stop-color="#8a45ee"/></linearGradient>
-      <linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0dcff"/><stop offset="1" stop-color="#a566f5"/></linearGradient>
-      <filter id="s" x="-25%" y="-20%" width="150%" height="145%"><feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#1a0536" flood-opacity=".5"/></filter>
-    </defs>
-    <g filter="url(#s)">
-      <path d="M136 52H300L404 156V428a28 28 0 0 1-28 28H136a28 28 0 0 1-28-28V80a28 28 0 0 1 28-28z" fill="url(#p)" stroke="#6d28d9" stroke-opacity=".55" stroke-width="5" stroke-linejoin="round"/>
-      <path d="M300 52V128a28 28 0 0 0 28 28H404z" fill="url(#f)" stroke="#6d28d9" stroke-opacity=".45" stroke-width="5" stroke-linejoin="round"/>
-    </g>
-  </svg>`);
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#fff" fill-opacity=".08"/><path d="M200 150a14 14 0 0 1 11-13.7l120-26A14 14 0 0 1 348 124v186a52 52 0 1 1-28-46V157l-92 20v173a52 52 0 1 1-28-46z" fill="#fff" fill-opacity=".4" transform="translate(-6 18)"/></svg>');
 
 function start() {
   const { invoke, Channel } = tauri.core;
@@ -1051,6 +1042,7 @@ function start() {
       : [...homeItems, { kind: c.kind, id: c.id, title: c.title, subtitle: c.subtitle, cover_url: c.cover_url ?? null, owned: !!c.owned, key: c.key ?? "" }];
     try { localStorage.setItem("home_items_v3", JSON.stringify(homeItems)); } catch { /* ignoré */ }
     renderHomeItems();
+    if (reco.hidePinned) paintReco(); // épinglé ou retiré : il quitte ou retrouve « Écouté récemment »
     const top = stack[stack.length - 1];
     if (top && top.view === "library") redraw("library", top.params); // la carte change d'endroit
   }
@@ -1251,15 +1243,15 @@ function start() {
     return new Promise((resolve) => {
       const input = h("input", { type: "text", placeholder: tr("Nom de la playlist"), maxlength: "120", spellcheck: "false" });
       let cover = null;
-      const thumb = h("img", { class: "mp3-thumb", src: FALLBACK_COVER, alt: "" });
-      const drop = h("button", { type: "button", class: "btn glass", hidden: true, onclick: () => {
-        cover = null; thumb.src = FALLBACK_COVER; drop.hidden = true;
+      // Le carré est le bouton : une icône, puis l'image choisie. Avant, un aperçu violet à côté d'un long bouton.
+      const drop = h("button", { type: "button", class: "mini-link", hidden: true, onclick: () => {
+        cover = null; choose.replaceChildren(iconEl("image")); drop.hidden = true; choose.focus();
       } }, tr("Retirer"));
-      const choose = h("button", { type: "button", class: "btn glass", onclick: async () => {
+      const choose = h("button", { type: "button", class: "pl-cover", title: tr("Choisir la pochette…"), "aria-label": tr("Choisir la pochette…"), onclick: async () => {
         const blob = await chooseImage(1200, 0.9); // qualité du site Deezer
         if (!blob) return;
-        cover = blob; thumb.src = (await blobToDataUrl(blob)) ?? FALLBACK_COVER; drop.hidden = false;
-      } }, tr("Choisir la pochette…"));
+        cover = blob; choose.replaceChildren(h("img", { src: (await blobToDataUrl(blob)) ?? FALLBACK_COVER, alt: "" })); drop.hidden = false;
+      } }, iconEl("image"));
       let isPublic = false;
       const priv = h("button", { type: "button", class: "active", onclick: () => pick(false) }, tr("Privée"));
       const pub = h("button", { type: "button", onclick: () => pick(true) }, tr("Publique"));
@@ -1274,9 +1266,9 @@ function start() {
       const close = (v) => { overlay.remove(); release(); resolve(v); };
       const overlay = h("div", { id: "modal", onclick: (e) => { if (outside(e)) close(null); } },
         h("form", { class: "modal-box", onsubmit: (e) => { e.preventDefault(); const name = input.value.trim(); close(name ? { name, isPublic, cover } : null); } },
-          h("h3", {}, tr("Nouvelle playlist")), input,
-          h("div", { class: "seg seg-small" }, priv, pub), note,
-          h("div", { class: "mp3-cover" }, thumb, choose, drop),
+          h("h3", {}, tr("Nouvelle playlist")),
+          h("div", { class: "pl-form" }, h("div", { class: "pl-art" }, choose, drop),
+            h("div", { class: "pl-side" }, input, h("div", { class: "seg seg-small" }, priv, pub), note)),
           h("div", { class: "modal-actions" },
             h("button", { type: "button", class: "btn glass", onclick: () => close(null) }, tr("Annuler")),
             h("button", { type: "submit", class: "btn primary" }, tr("Créer")))));
@@ -2896,11 +2888,12 @@ function start() {
     ["podcasts", "Podcasts"], // montrés seulement si l'option Podcasts est allumée
   ];
   const RECO_LABEL = Object.fromEntries(RECO_KINDS);
-  let reco = { enabled: true, order: RECO_KINDS.map((k) => k[0]), hidden: [], curatedMax: 4 };
+  let reco = { enabled: true, order: RECO_KINDS.map((k) => k[0]), hidden: [], curatedMax: 4, hidePinned: false };
   try {
     const saved = JSON.parse(localStorage.getItem("reco") ?? "null");
     if (saved && typeof saved === "object") {
       reco.enabled = saved.enabled !== false;
+      reco.hidePinned = saved.hidePinned === true;
       const known = new Set(RECO_KINDS.map((k) => k[0]));
       const order = (Array.isArray(saved.order) ? saved.order : []).filter((k) => known.has(k));
       reco.order = [...new Set([...order, ...RECO_KINDS.map((k) => k[0])])];
@@ -2935,7 +2928,8 @@ function start() {
       for (const s of secs.filter((x) => x.kind === kind)) {
         if (kind === "curated" && ++curated > reco.curatedMax) break;
         // Option Podcasts éteinte : leurs cartes, glissées parfois dans d'autres rangées, sont écartées.
-        const items = podcastsOn ? s.items : s.items.filter((c) => c.kind !== "podcast");
+        // En option : ce qui est déjà épinglé en haut de l'accueil n'est pas répété dans « Écouté récemment ».
+        const items = s.items.filter((c) => (podcastsOn || c.kind !== "podcast") && !(kind === "recent" && reco.hidePinned && onHome(c)));
         if (!items.length) continue;
         const el = kind === "track-mixes" ? mixGrid(s.title, items) : layoutOf("home") === "list" ? listShelf(s.title, items) : shelf(s.title, items);
         const title = el?.querySelector("h2");
@@ -2981,7 +2975,11 @@ function start() {
     const host = document.getElementById("reco");
     if (!host) return;
     if (!reco.enabled || !recoSections) { host.replaceChildren(); return; }
+    // Rangées redessinées (carte épinglée, rangée masquée…) : chacune reste où on l'avait fait défiler.
+    const rows = () => [...host.querySelectorAll(".shelf")].map((s) => [s.querySelector("h2")?.textContent, s.querySelector(".row, .mix-grid")]);
+    const at = new Map(rows().map(([name, row]) => [name, row?.scrollLeft]));
     host.replaceChildren(...recoShelves(recoSections));
+    for (const [name, row] of rows()) if (row && at.get(name)) row.scrollLeft = at.get(name);
   }
   async function loadReco(token) {
     const host = document.getElementById("reco");
@@ -3304,7 +3302,7 @@ function start() {
     };
     fill();
     root.replaceChildren(h("div", { class: "fade-in" },
-      h("div", { class: "detail" },
+      h("div", { class: "detail", oncontextmenu: (e) => showCtx(e, page.card) },
         h("img", { src: page.card.cover_url ?? FALLBACK_COVER, alt: "" }),
         h("div", {}, h("p", { class: "hint" }, page.card.subtitle), h("h1", {}, page.card.title),
           // Description repliée sur 3 lignes ; un clic la déplie.
@@ -3994,6 +3992,16 @@ function start() {
   const playFrom = (c) => ({ name: titleOf(c), ctx: c.kind === "loved" ? (sessionInfo?.loved_playlist_id ? ["playlist", sessionInfo.loved_playlist_id] : null)
     : ["album", "playlist", "artist"].includes(c.kind) && c.id > 0 ? [c.kind, c.id] : null });
 
+  // Clic droit sur l'en-tête d'une page : le même menu que sur sa carte (accueil, barre latérale, pochette, lien…). Avant,
+  // seulement « Renommer » sur le nom et la pochette à changer. Épinglée d'ici, la page garde le sous-titre et la taille
+  // d'image d'une carte.
+  const pageMenu = (c, key = "") => (e) => {
+    const n = c.tracks.length;
+    showCtx(e, { ...c, key, cover_url: c.cover_url?.replace("/1000x1000-", "/500x500-") ?? null,
+      subtitle: c.kind === "artist" ? "Artiste" : c.kind === "playlist" ? (n > 1 ? `${n} titres` : n ? "1 titre" : "Playlist")
+        : ["loved", "mp3"].includes(c.kind) ? "" : (c.subtitle ?? "").replace(/^(Album|Mix) · /, "") });
+  };
+
   // ---- Détail (playlist / album / artiste)
   // Page artiste, comme dans l'application d'origine : titres populaires, dernière sortie, discographie, similaires.
   function renderArtist(root, c) {
@@ -4014,7 +4022,7 @@ function start() {
     const photo = c.cover_url ? c.cover_url.replace(/\/\d+x\d+-/, "/1000x1000-") : FALLBACK_COVER;
     const fans = trText((c.subtitle ?? "").replace(/^Artiste · /, ""));
     root.replaceChildren(h("div", { class: "fade-in" },
-      h("div", { class: "artist-hero" },
+      h("div", { class: "artist-hero", oncontextmenu: pageMenu(c) },
         h("img", { src: photo, alt: "", onerror: (e) => { if (c.cover_url && e.target.src !== c.cover_url) e.target.src = c.cover_url; } }),
         h("div", { class: "artist-hero-text" }, h("h1", {}, c.title), fans ? h("p", {}, fans) : null)),
       h("div", { class: "act-row" }, favButton("artist", c.id), linkButton(`https://www.deezer.com/artist/${c.id}`)),
@@ -4209,11 +4217,11 @@ function start() {
     }
 
     root.replaceChildren(h("div", { class: "fade-in" },
-      h("div", { class: "detail" },
-        customCover(c) ? h("img", { src: customCover(c), alt: "", title: tr("Clic droit : changer la pochette"), oncontextmenu: (e) => showMenu(e, coverMenu(c).slice(1)) })
-          : c.cover_url ? h("img", { src: c.cover_url, alt: "", class: "detail-cover", oncontextmenu: COVER_KINDS.has(c.kind) ? (e) => showMenu(e, coverMenu(c).slice(1)) : null })
-          : c.kind === "loved" ? h("div", { class: "ph loved-cover", oncontextmenu: (e) => showMenu(e, coverMenu(c).slice(1)) }, iconEl("heart-fill"))
-          : c.kind === "mp3" ? h("div", { class: "ph loved-cover mp3-art", oncontextmenu: (e) => showMenu(e, coverMenu(c).slice(1)) }, iconEl("music"))
+      h("div", { class: "detail", oncontextmenu: pageMenu(c, p.key) },
+        customCover(c) ? h("img", { src: customCover(c), alt: "", title: tr("Clic droit : changer la pochette") })
+          : c.cover_url ? h("img", { src: c.cover_url, alt: "", class: "detail-cover" })
+          : c.kind === "loved" ? h("div", { class: "ph loved-cover" }, iconEl("heart-fill"))
+          : c.kind === "mp3" ? h("div", { class: "ph loved-cover mp3-art" }, iconEl("music"))
           : h("img", { src: FALLBACK_COVER, alt: "" }),
         // Titres aimés et MP3 : leur sous-titre (« Playlist · 808 titres ») répétait le nombre de titres écrit juste sous
         // le nom, comme sur l'iPhone il n'est plus affiché.
@@ -4224,7 +4232,7 @@ function start() {
           : h("p", { class: "hint" }, trText(c.subtitle)),
           // Un seul titre explicite suffit, comme chez Deezer.
           c.kind === "album" && c.tracks.some((t) => t.explicit) ? h("span", { class: "xp word" }, "EXPLICIT") : null,
-          h("h1", renamer(c) ? { title: tr("Clic droit : renommer"), oncontextmenu: (e) => showMenu(e, [{ icon: "pencil", label: tr("Renommer…"), onclick: renamer(c) }]) } : {}, titleOf(c)),
+          h("h1", renamer(c) ? { title: tr("Clic droit : renommer") } : {}, titleOf(c)),
           c.kind !== "artist" && c.tracks.length ? h("p", { class: "hint detail-sum" }, tracksSummary(c.tracks, c.release_date)) : null,
           // Comme l'app Deezer : cœur (album), lien, et l'aléatoire en grand à droite. Avant, « Lecture », « Aléatoire » et
           // « Copier le lien » en gros boutons (la recherche dans la liste est juste en dessous, avec le tri).
@@ -5587,7 +5595,9 @@ function start() {
         setRow("sparkles", tr("Recommandations de Deezer"), toggle(tr("Recommandations de Deezer"), reco.enabled,
           () => { reco.enabled = !reco.enabled; if (reco.enabled && !recoKinds().length) reco.hidden = []; applyRecoChange(); paint(); })),
         reco.enabled ? setRow("list-music", tr("Sélections de la rédaction"),
-          stepper(reco.curatedMax, 0, 12, 1, (v) => (v === 0 ? tr("Aucune") : tr("Jusqu'à {0}", v)), (v) => { reco.curatedMax = v; applyRecoChange(); paint(); })) : null),
+          stepper(reco.curatedMax, 0, 12, 1, (v) => (v === 0 ? tr("Aucune") : tr("Jusqu'à {0}", v)), (v) => { reco.curatedMax = v; applyRecoChange(); paint(); })) : null,
+        recentShown() ? setRow("pin-off", tr("Écouté récemment sans les épinglés"), toggle(tr("Écouté récemment sans les épinglés"), reco.hidePinned,
+          () => { reco.hidePinned = !reco.hidePinned; applyRecoChange(); paint(); })) : null),
       // Même présentation que les sources de paroles : glisser pour l'ordre, interrupteur pour afficher.
       reco.enabled ? setGroup(tr("Rangées de l'accueil"), ...reco.order.map((k, i) => (k === "podcasts" && !podcastsOn ? null
         : orderRow(k, RECO_LABEL[k], i, reco.order, !reco.hidden.includes(k), () => flip(k), (order) => { reco.order = order; applyRecoChange(); paint(); })))) : null,

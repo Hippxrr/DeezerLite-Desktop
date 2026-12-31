@@ -2,7 +2,7 @@
 
 # 🎧 Deezer Lite · Desktop
 
-![Version](https://img.shields.io/badge/version-3.2.0-a238ff)
+![Version](https://img.shields.io/badge/version-3.2.1-a238ff)
 ![Windows](https://img.shields.io/badge/Windows-WebView2-0078D4)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri&logoColor=white)
@@ -32,7 +32,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) (recommended), or [build it yourself](#-building) (newest code, may have bugs) |
 | **Install** | Windows installer or macOS `.dmg`. Neither is signed: see [Install](#-install) for the first launch |
 | **Language** | English and French |
-| **Version** | 3.2.0, the same on both systems |
+| **Version** | 3.2.1, the same on both systems |
 | **Identifier** | `dev.local.deezerlite` |
 | **Built with** | Rust, Tauri 2, HTML, CSS and JavaScript |
 
@@ -97,8 +97,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 ### Browsing and library
 
 - **Home**: Flow, liked tracks, playlists, then Deezer's recommendations by category, each one can be hidden or reordered.
-- **Sidebar** on the left or on the right, with the pages, playlists, albums and artists you choose, in your order. The background
-  takes the color of the cover.
+  What is already pinned at the top can be left out of "Recently played" (off by default).
+- **Sidebar** on the left or on the right, with the pages, playlists, albums and artists you choose, in your order.
 - **Search** on Deezer or in your own library, with history. A pasted Deezer link, short links included, opens what it points to.
 - **Library**: playlists, albums, artists, your own MP3s, podcasts (when turned on) and stats.
 - **Playlists**: create, rename or delete yours, add, remove or reorder tracks, change their cover on Deezer. Playlists of more
@@ -124,7 +124,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
   lyrics button to switch source for a track), a background taken from the cover, and buttons you can show, hide and align.
 - **Queue** to rearrange by drag and drop, with the tracks already played.
 - **Floating cover**: the cover alone in a small window you can move and resize, with the playback buttons.
-- **Ten themes**, plus a [theme file](#-custom-theme) of your own.
+- **Ten plain themes**, plus a [theme file](#-custom-theme) of your own.
 
 ### On your computer
 
@@ -363,7 +363,7 @@ themselves when there is no output.
 
 ### Versioning
 
-The version is **3.2.0**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
+The version is **3.2.1**, the same for Windows and macOS, written in one place only: `Cargo.toml`.
 
 Pushing an annotated `vX.Y.Z` tag that matches it builds both apps, then publishes them together as a release with the tag's
 message as its notes (`git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt`). A regular push never publishes anything.

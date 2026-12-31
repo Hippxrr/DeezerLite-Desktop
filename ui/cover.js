@@ -67,7 +67,7 @@ function setIcon(el, name) {
 document.querySelectorAll("[data-icon]").forEach((el) => setIcon(el, el.dataset.icon));
 
 const FALLBACK = "data:image/svg+xml," + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c77dff"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/><path d="M200 150a14 14 0 0 1 11-13.7l120-26A14 14 0 0 1 348 124v186a52 52 0 1 1-28-46V157l-92 20v173a52 52 0 1 1-28-46z" fill="#fff" fill-opacity=".95" transform="translate(-6 18)"/></svg>');
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#fff" fill-opacity=".08"/><path d="M200 150a14 14 0 0 1 11-13.7l120-26A14 14 0 0 1 348 124v186a52 52 0 1 1-28-46V157l-92 20v173a52 52 0 1 1-28-46z" fill="#fff" fill-opacity=".4" transform="translate(-6 18)"/></svg>');
 // Pochette nette même en grande fenêtre : la version 1000 px.
 const big = (url) => (url ? url.replace("250x250", "1000x1000").replace("500x500", "1000x1000") : null);
 
