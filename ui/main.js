@@ -329,7 +329,7 @@ function start() {
     if (known.length && !ids.some((id) => known.includes(id))) {
       known = [];
       pendingRestore = null;
-      try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
+      forgetLastSession();
       forgetAccountLocalData();
     }
     try { localStorage.setItem("account_ids", JSON.stringify([...new Set([...known, ...ids])])); } catch { /* ignoré */ }
@@ -371,6 +371,7 @@ function start() {
       paintFlow();
       if (snap.current) {
         setTrack(snap.current);
+        saveWholeQueueSoon(); // a pu changer sans cette fenêtre
         // Avant, oubliée : la file enregistrée ensuite n'avait plus d'origine, et Flow s'arrêtait après une relance.
         invoke("play_from").then((f) => { queueFrom = f ?? null; }).catch(() => {});
         try { queueName = JSON.parse(localStorage.getItem("last_queue"))?.name ?? null; } catch { /* ignoré */ }
@@ -4627,8 +4628,45 @@ function start() {
   window.addEventListener("pagehide", () => { if (queueSaveAsk) saveLastQueue(); saveLastPos(true); });
   function saveLastQueue() {
     if (pendingRestore || !queueTracks.length) return;
-    const from = Math.max(0, queueIndex - 100);
-    try { localStorage.setItem("last_queue", JSON.stringify({ tracks: queueTracks.slice(from, from + 500), index: queueIndex - from, from: queueFrom, name: queueName })); } catch { /* ignoré */ }
+    storeQueue(queueTracks, queueIndex, queueFrom, queueName);
+  }
+  // Réécrits à chaque titre : au plus 500 titres autour de celui en cours, dont le premier est à la place `start` de la file.
+  function storeQueue(tracks, index, from, name) {
+    const start = tracks.length > QUEUE_PIECE ? Math.max(0, index - 100) : 0;
+    try { localStorage.setItem("last_queue", JSON.stringify({ tracks: tracks.slice(start, start + QUEUE_PIECE), index: index - start, start, from, name })); } catch { /* ignoré */ }
+  }
+  // File plus longue : gardée aussi en entier, dans la base du moteur web (`localStorage` est limité à 5 Mo), et seulement
+  // quand elle change. Avant, le reste était perdu : reprise, une playlist de milliers de titres s'arrêtait au bout de 400.
+  const QUEUE_PIECE = 500;
+  const queueStore = (mode, run) => new Promise((resolve) => {
+    try {
+      const req = indexedDB.open("deezer-lite-queue", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("queue");
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result, done = (v) => { db.close(); resolve(v); };
+        try {
+          const tx = db.transaction("queue", mode), r = run(tx.objectStore("queue"));
+          tx.oncomplete = () => done(r.result ?? null);
+          tx.onabort = () => done(null);
+        } catch { done(null); }
+      };
+    } catch { resolve(null); }
+  });
+  let wholeSaveAsk = 0;
+  function saveWholeQueueSoon() {
+    if (wholeSaveAsk) return;
+    const run = () => {
+      wholeSaveAsk = 0;
+      if (queueTracks.length > QUEUE_PIECE) queueStore("readwrite", (s) => s.put(queueTracks, "last"));
+    };
+    wholeSaveAsk = window.requestIdleCallback ? requestIdleCallback(run, { timeout: 2000 }) : setTimeout(run, 500);
+  }
+  function forgetLastSession() {
+    try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
+    if (wholeSaveAsk) (window.cancelIdleCallback ?? clearTimeout)(wholeSaveAsk);
+    wholeSaveAsk = 0;
+    queueStore("readwrite", (s) => s.delete("last"));
   }
   function saveLastPos(force = false) {
     // Toutes les 30 s environ pendant la lecture (la pause, la fermeture et l'arrêt l'enregistrent tout de suite). 29 : fenêtre
@@ -4657,6 +4695,20 @@ function start() {
     setPlayIcon(false);
     syncProgress();
     renderQueue();
+    if (q.start > 0 || (q.start === 0 && q.tracks.length === QUEUE_PIECE)) widenLastSession(q, pendingRestore);
+  }
+  // Le reste de la file reprise, lu sans retarder l'ouverture. File gardée différente (app fermée entre les deux écritures) :
+  // le morceau reste.
+  let widening = null; // lecture en cours : un appui sur lecture l'attend (voir `resumeLastSession`)
+  function widenLastSession(q, r) {
+    const read = queueStore("readonly", (s) => s.get("last")).then((all) => {
+      if (pendingRestore !== r || !Array.isArray(all) || all.length <= q.tracks.length || !q.tracks.every((t, i) => all[q.start + i]?.id === t.id)) return;
+      all.splice(q.start, q.tracks.length, ...q.tracks);
+      r.tracks = queueTracks = all;
+      r.index = queueIndex = q.start + q.index;
+      renderQueue();
+    }).catch(() => {}); // lecture jamais bloquée par une file illisible
+    widening = Promise.race([read, new Promise((go) => setTimeout(go, 500))]).then(() => { widening = null; });
   }
   // Dernière écoute pas encore relancée : le lecteur n'a pas encore de file, elle n'existe que dans la page. Ajouts,
   // retraits et déplacements sont faits sur elle (et gardés pour la reprise). Avant, un ajout lançait le titre ajouté
@@ -4670,7 +4722,8 @@ function start() {
     const same = tracks[index].id === r.tracks[r.index].id;
     pendingRestore = { tracks, index, ms: same ? r.ms : 0, from: r.from, name: r.name };
     queueTracks = tracks; queueIndex = index;
-    try { localStorage.setItem("last_queue", JSON.stringify({ tracks, index, from: r.from, name: r.name })); } catch { /* ignoré */ }
+    storeQueue(tracks, index, r.from, r.name);
+    saveWholeQueueSoon();
     renderQueue();
   }
   // Titres placés juste après celui en cours.
@@ -4702,7 +4755,9 @@ function start() {
 
   // Reprise de la dernière écoute : même file, même titre (`step` : titre suivant ou précédent), même position.
   function resumeLastSession(step = 0) {
+    if (widening) { widening.then(() => resumeLastSession(step)); return; }
     const r = pendingRestore;
+    if (!r) return; // 2e appui pendant cette attente
     pendingRestore = null;
     const index = Math.min(r.tracks.length - 1, Math.max(0, r.index + step));
     // Saut traité une fois le titre chargé.
@@ -6360,7 +6415,7 @@ function start() {
     forgetPlaylists(true); recoSections = null; recentCache = null;
     clearStartupCopy();
     pendingRestore = null;
-    try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
+    forgetLastSession();
     forgetAccountLocalData();
     try { await invoke("logout"); } catch (e) { err(e); }
     $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); disliked.clear(); showLogin(); }
@@ -6407,7 +6462,7 @@ function start() {
       // Reçue en texte JSON (voir `CoreEvent::Queue` côté Rust) : bien plus rapide à lire qu'un objet inséré comme du code.
       const q = typeof e.payload === "string" ? JSON.parse(e.payload) : e.payload;
       if (pendingRestore && !q.tracks.length) return;
-      queueTracks = q.tracks; queueIndex = q.index; renderQueue(); saveLastQueue();
+      queueTracks = q.tracks; queueIndex = q.index; renderQueue(); saveLastQueue(); saveWholeQueueSoon();
       // Nouvelle file : sa page d'origine, gardée avec la dernière écoute dès qu'elle arrive.
       invoke("play_from").then((f) => { queueFrom = f ?? null; saveLastQueue(); }).catch(() => {});
     });
@@ -6430,7 +6485,7 @@ function start() {
       }
       const ok = d.op === "insert" ? d.at <= n : d.op === "remove" ? d.at < n : d.from < n && d.to < n;
       if (!ok) {
-        invoke("player_snapshot").then((s) => { queueTracks = s.queue; queueIndex = s.index; renderQueue(); }).catch(() => {});
+        invoke("player_snapshot").then((s) => { queueTracks = s.queue; queueIndex = s.index; renderQueue(); saveLastQueue(); saveWholeQueueSoon(); }).catch(() => {});
         return;
       }
       if (d.op === "insert") queueTracks.splice(d.at, 0, ...d.tracks);
@@ -6439,6 +6494,7 @@ function start() {
       queueIndex = d.index;
       renderQueue();
       saveLastQueue();
+      saveWholeQueueSoon();
     });
     on("player://error", (e) => toast(friendly(e.payload)));
     // Deezer a reçu une écoute : « Écouté récemment » (accueil ouvert) et les dernières écoutes (Réglages) sont relus. Avant,
@@ -6457,7 +6513,7 @@ function start() {
       pendingRestore = null;
       flowOn = false;
       paintFlow();
-      try { localStorage.removeItem("last_queue"); localStorage.removeItem("last_pos"); } catch { /* ignoré */ }
+      forgetLastSession();
       current = null; queueTracks = []; queueIndex = 0;
       closeVolPop(); closeCtx();
       if (!$("full").hidden) closeFull();
