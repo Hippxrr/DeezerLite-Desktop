@@ -5,6 +5,7 @@
   <title>Deezer Lite</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <script src="platform.js"></script>
+  <script src="i18n.js"></script>
   <link rel="stylesheet" href="style.css" />
   <style id="user-theme"></style>
 </head>
@@ -33,41 +34,44 @@
 
   <!-- Application -->
   <section id="app" hidden>
-    <nav id="topbar">
-      <button id="back" class="icon-btn" aria-label="Retour" data-icon="chevron-left" hidden></button>
-      <div id="tabs" role="tablist">
-        <button role="tab" data-view="home"><span class="tab-ic" data-icon="house" aria-hidden="true"></span>Accueil</button>
-        <button role="tab" data-view="search"><span class="tab-ic" data-icon="search" aria-hidden="true"></span>Rechercher</button>
-        <button role="tab" data-view="library"><span class="tab-ic" data-icon="library" aria-hidden="true"></span>Bibliothèque</button>
-      </div>
-      <div id="account"><button id="settings-btn" class="icon-btn" aria-label="Réglages" title="Réglages" data-icon="sliders"></button><button id="logout" class="icon-btn" aria-label="Se déconnecter" title="Se déconnecter" data-icon="log-out"></button><button id="quit-app" class="icon-btn" aria-label="Quitter complètement l'application" title="Quitter complètement" data-icon="x"></button></div>
+    <!-- Barre latérale : pages et playlists (remplies par `paintSide`), compte en bas -->
+    <nav id="side" aria-label="Navigation">
+      <div id="tabs"></div>
+      <div id="side-list"></div>
+      <div id="account"><button id="side-user" class="side-user"></button><button id="settings-btn" class="icon-btn" aria-label="Réglages" title="Réglages" data-icon="gear"></button><button id="quit-app" class="icon-btn" aria-label="Quitter complètement l'application" title="Quitter complètement" data-icon="power"></button></div>
     </nav>
 
+    <div id="main">
+    <button id="back" class="icon-btn" aria-label="Retour" title="Retour" data-icon="chevron-left" hidden></button>
     <main id="view" tabindex="-1"></main>
 
-    <div id="toast" role="alert" hidden></div>
+    <!-- Au-dessus du mini lecteur : messages, envoi d'un MP3, titres sélectionnés -->
+    <div id="floats"><div id="toast" role="alert" hidden></div></div>
 
-    <!-- Barre de lecture flottante -->
+    <!-- Mini lecteur flottant -->
     <div id="dock" hidden>
       <button id="dock-now" class="now" aria-label="Ouvrir le lecteur">
         <img id="dock-cover" alt="" src="data:image/svg+xml," />
         <span class="meta"><span id="dock-title">Aucune piste</span><span id="dock-artist"></span></span>
       </button>
-      <div class="transport">
-        <button id="repeat" class="icon-btn mode" aria-label="Répéter" data-icon="repeat"></button>
-        <button id="jback" class="icon-btn" aria-label="Reculer de 15 secondes" title="Reculer de 15 secondes" data-icon="back-15" hidden></button>
-        <button id="prev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
-        <button id="toggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
-        <button id="next" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
-        <button id="jfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
-        <button id="shuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
-      </div>
-      <div class="seek">
-        <span id="cur">0:00</span>
-        <div id="bar" class="bar" role="slider" aria-label="Position" tabindex="0"><div class="trk"><div id="fill" class="fill"></div></div><div id="thumb" class="thumb"></div></div>
-        <span id="dur">0:00</span>
+      <div class="dock-mid">
+        <div class="transport">
+          <button id="repeat" class="icon-btn mode" aria-label="Répéter" data-icon="repeat"></button>
+          <button id="jback" class="icon-btn" aria-label="Reculer de 15 secondes" title="Reculer de 15 secondes" data-icon="back-15" hidden></button>
+          <button id="prev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
+          <button id="toggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
+          <button id="next" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
+          <button id="jfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
+          <button id="shuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+        </div>
+        <div class="seek">
+          <span id="cur">0:00</span>
+          <div id="bar" class="bar" role="slider" aria-label="Position" tabindex="0"><div class="trk"><div id="fill" class="fill"></div></div><div id="thumb" class="thumb"></div></div>
+          <span id="dur">0:00</span>
+        </div>
       </div>
       <div class="vol"><button id="more-btn" class="icon-btn" aria-label="Plus d'options" aria-haspopup="true" data-icon="more"></button><button id="queue-btn" class="icon-btn" aria-label="File d'attente" data-icon="list"></button><button id="mute" class="icon-btn" aria-label="Couper le son" data-icon="volume-2"></button><input id="volume" type="range" min="0" max="100" value="50" aria-label="Volume" /><button id="dock-close" class="icon-btn" aria-label="Fermer le titre en cours" title="Fermer le titre en cours" data-icon="x"></button></div>
+    </div>
     </div>
 
     <!-- Lecteur plein écran -->
@@ -100,6 +104,7 @@
             <button id="fnext" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
             <button id="fjfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
             <button id="fshuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+            <button id="fflow" class="icon-btn" aria-label="Personnaliser Flow" title="Personnaliser Flow" data-icon="wand"></button>
             <button id="flyrics" class="icon-btn mode" title="Clic droit : choisir la source" aria-label="Paroles" aria-pressed="false" data-icon="lyrics"></button>
             <button id="fqueue" class="icon-btn" aria-label="File d'attente" data-icon="list"></button>
           </div>

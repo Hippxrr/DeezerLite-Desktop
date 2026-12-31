@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use crate::catalog::{LyricLine, Lyrics};
+use crate::catalog::{with_breaks, LyricLine, Lyrics};
 use crate::genius::{clean_title, credited, main_artist, norm, without_feat, LyricsQuery, UA};
 use crate::{DeezerClient, Result};
 
@@ -77,7 +77,7 @@ fn lyrics_of(found: &[&Found]) -> Option<Lyrics> {
     let lyrics = |synced, lines| Lyrics { synced, lines, copyright: String::new(), source: "lrclib" };
     let synced = found.iter().filter_map(|f| f.synced_lyrics.as_deref()).map(timed).find(|l| sung(l));
     if let Some(lines) = synced {
-        return Some(lyrics(true, lines));
+        return Some(lyrics(true, with_breaks(lines.into_iter().map(|l| (l, 0)).collect())));
     }
     let plain = |text: &str| text.trim().lines().map(|t| LyricLine { ms: 0, text: t.trim().to_owned() }).collect::<Vec<_>>();
     found.iter().filter_map(|f| f.plain_lyrics.as_deref()).map(plain).find(|l| sung(l)).map(|l| lyrics(false, l))
@@ -135,7 +135,7 @@ mod tests {
         // Synchronisées choisies, même si une version sans moments a exactement la durée.
         let l = search(list.clone(), "Bracelet (feat. Bob)", "Alice, Bob", 200).unwrap();
         assert!(l.synced && l.source == "lrclib");
-        assert_eq!(l.lines.iter().map(|x| (x.ms, x.text.as_str())).collect::<Vec<_>>(), [(5500, "bonne")]);
+        assert_eq!(l.lines.iter().map(|x| (x.ms, x.text.as_str())).collect::<Vec<_>>(), [(0, ""), (5500, "bonne")]);
         // Durée trop différente ou inconnue, autre artiste, autre titre : rien.
         for (title, artist, duration) in [("Bracelet", "Alice", 220), ("Bracelet", "Alice", 0), ("Bracelet", "Ali", 200), ("Brace", "Alice", 200)] {
             assert!(search(list.clone(), title, artist, duration).is_none());

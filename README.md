@@ -31,7 +31,7 @@ interface is a thin layer of plain HTML, CSS and JavaScript, without any framewo
 | **Needs** | A Deezer account. FLAC requires a subscription that includes lossless |
 | **Get it** | [Latest release](https://github.com/Hippxrr/DeezerLite-Desktop/releases/latest) (recommended), or [build it yourself](#-building) (newest code, may have bugs) |
 | **Install** | Windows installer or macOS `.dmg`. Neither is signed: see [Install](#-install) for the first launch |
-| **Language** | French only for now |
+| **Language** | English and French |
 | **Version** | 3.1.1, the same on both systems |
 | **Identifier** | `dev.local.deezerlite` |
 | **Built with** | Rust, Tauri 2, HTML, CSS and JavaScript |
@@ -90,19 +90,27 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Adjustable gain**.
 - **Output device** of your choice.
 - **Volume slider** linked to the system volume on macOS; on Windows, for the app alone or linked to the system, as you prefer.
-- **Weak networks**: after a cut, the stream resumes where it stopped instead of restarting the track.
+- **Weak networks**: after a cut, the stream resumes where it stopped instead of restarting the track. After a longer one, up to
+  10 minutes, the music starts again on its own once the network is back.
 - **Resume on launch**: the last session comes back (can be turned off).
 
 ### Browsing and library
 
 - **Home**: Flow, liked tracks, playlists, then Deezer's recommendations by category, each one can be hidden or reordered.
-- **Search** with history. A pasted Deezer link, short links included, opens what it points to.
+- **Sidebar** on the left or on the right, with the pages, playlists, albums and artists you choose, in your order. The background
+  takes the color of the cover.
+- **Search** on Deezer or in your own library, with history. A pasted Deezer link, short links included, opens what it points to.
 - **Library**: playlists, albums, artists, your own MP3s, podcasts (when turned on) and stats.
-- **Playlists**: create, rename or delete yours, add or remove tracks, change their cover on Deezer. Playlists of more than
-  2,000 tracks load in full.
+- **Playlists**: create, rename or delete yours, add, remove or reorder tracks, change their cover on Deezer. Playlists of more
+  than 2,000 tracks load in full.
+- **Several tracks at once**: select them to play them next, add them to a playlist, like or remove them. Ctrl-click (⌘ on a Mac)
+  and Shift-click work too.
+- **Sort** a list by title, artist, album, duration, release date or date added, in both directions.
+- **Track credits**: performers, writers, producers, label.
 - **Your own MP3s**: upload them to your Deezer account, trim them, edit their title, artist, album and cover.
-- **Flow**: stop recommending a track or an artist, and undo it from the list of what you refused. It is saved on your Deezer
+- **Flow**: choose the styles it plays, stop recommending a track or an artist, and undo it from the list of what you refused. It is saved on your Deezer
   account.
+- **AI-generated music filter**, saved on your Deezer account.
 - **Official stats**: Deezer's monthly recap, My Deezer Year and your latest listens.
 - **Stats since the beginning**: every listen Deezer has kept. The app requests your data file from Deezer, fetches it once it is
   ready (often several days), or imports the one received by email, then works everything out on your computer: listening time,
@@ -115,10 +123,12 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Full-screen player** with synced lyrics (Deezer, plus LRCLIB and Genius as optional sources, in the order you choose; right-click the
   lyrics button to switch source for a track), a background taken from the cover, and buttons you can show, hide and align.
 - **Queue** to rearrange by drag and drop, with the tracks already played.
+- **Floating cover**: the cover alone in a small window you can move and resize, with the playback buttons.
 - **Ten themes**, plus a [theme file](#-custom-theme) of your own.
 
 ### On your computer
 
+- **Family accounts**: choose who is listening, switch profile at any time.
 - **New versions**: a window tells you when one is out, with what changed (can be turned off).
 - **Media keys and system media controls**.
 - **Tray icon** on Windows, **menu bar icon** on macOS, with a small player.
@@ -169,7 +179,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 
 ## 🎨 Custom theme
 
-In the app's data folder (Settings → Infos → **Ouvrir le dossier des données**), `theme.toml` changes the colors and `theme.css`, next to it, is applied as is. Changes show without
+In the app's data folder (Settings → About → **Data folder**), `theme.toml` changes the colors and `theme.css`, next to it, is applied as is. Changes show without
 restarting.
 
 ```toml

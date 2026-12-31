@@ -6,7 +6,7 @@
 mod cover_hover;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,8 @@ struct AppState {
     player: PlayerHandle,
     theme: ThemeEngine,
     _watcher: Mutex<Option<ThemeWatcher>>,
+    /// Arrêt demandé de l'envoi d'un MP3 (voir `cancel_personal_upload`).
+    stop_upload: Mutex<Arc<tokio::sync::Notify>>,
 }
 
 // ---------- Commandes : fire-and-forget, retour immédiat ----------
@@ -520,8 +522,12 @@ fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> String {
 /// Envoie un MP3 sur le compte. Corps : taille de la pochette (4 octets), la pochette (JPEG, peut être absente), puis le
 /// MP3. Nom et artiste (en-têtes `x-title`, `x-artist`, encodés) et pochette sont écrits dans le fichier avant l'envoi :
 /// Deezer les reprend, et ils apparaissent partout. Renvoie l'identifiant du nouveau titre.
+/// La progression (0 à 100) est envoyée à la fenêtre par « upload://progress » ; `cancel_personal_upload` arrête l'envoi.
 #[tauri::command]
-async fn personal_upload(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Result<i64, IpcError> {
+async fn personal_upload(app: AppHandle, state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Result<i64, IpcError> {
+    // Un nouveau par envoi : un arrêt cliqué trop tard, une fois l'envoi d'avant fini, ne coupe pas celui-ci.
+    let stop = Arc::new(tokio::sync::Notify::new());
+    *state.stop_upload.lock().unwrap_or_else(|e| e.into_inner()) = stop.clone();
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
         return Err(IpcError::Other("Fichier attendu.".into()));
     };
@@ -557,7 +563,19 @@ async fn personal_upload(state: State<'_, AppState>, request: tauri::ipc::Reques
     let album = if album.trim().is_empty() { "MP3" } else { album.trim() };
     let tagged = dz_api::tag_mp3(audio, title.trim(), artist.trim(), album, (!cover.is_empty()).then_some(cover));
     let file = header_text(&request, "x-file");
-    let results = state.api.upload_personal_song(&file, tagged).await?;
+    let last = AtomicU64::new(0);
+    let progress = move |sent: u64, total: u64| {
+        let now = sent * 100 / total.max(1);
+        if last.swap(now, Ordering::Relaxed) != now {
+            let _ = app.emit("upload://progress", now);
+        }
+    };
+    let results = tokio::select! {
+        // Un arrêt demandé pendant la préparation du fichier est lu en premier : rien ne part.
+        biased;
+        () = stop.notified() => return Err(IpcError::Other("Envoi arrêté.".into())),
+        r = state.api.upload_personal_song(&file, tagged, progress) => r?,
+    };
     // Réponse du serveur : le numéro de l'envoi (le titre a le même, en négatif).
     let id = match &results {
         serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
@@ -565,6 +583,12 @@ async fn personal_upload(state: State<'_, AppState>, request: tauri::ipc::Reques
         _ => None,
     };
     Ok(id.map_or(0, |n| -n.abs()))
+}
+
+/// Arrête l'envoi du MP3 en cours (`personal_upload` échoue alors avec « Envoi arrêté. »).
+#[tauri::command]
+fn cancel_personal_upload(state: State<'_, AppState>) {
+    state.stop_upload.lock().unwrap_or_else(|e| e.into_inner()).notify_one();
 }
 
 /// Change le nom, l'artiste et l'album d'un MP3 importé.
@@ -618,8 +642,8 @@ async fn playlist_reset_cover(state: State<'_, AppState>, playlist_id: u64) -> R
 }
 
 #[tauri::command]
-async fn playlist_remove(state: State<'_, AppState>, playlist_id: u64, track_id: i64) -> Result<(), IpcError> {
-    Ok(state.api.playlist_remove(playlist_id, track_id).await?)
+async fn playlist_remove(state: State<'_, AppState>, playlist_id: u64, track_ids: Vec<i64>) -> Result<(), IpcError> {
+    Ok(state.api.playlist_remove(playlist_id, &track_ids).await?)
 }
 
 #[tauri::command]
@@ -628,8 +652,20 @@ async fn playlist_delete(state: State<'_, AppState>, id: u64) -> Result<(), IpcE
 }
 
 #[tauri::command]
-async fn playlist_add(state: State<'_, AppState>, playlist_id: u64, track_id: i64) -> Result<(), IpcError> {
-    Ok(state.api.playlist_add(playlist_id, track_id).await?)
+async fn playlist_add(state: State<'_, AppState>, playlist_id: u64, track_ids: Vec<i64>) -> Result<usize, IpcError> {
+    Ok(state.api.playlist_add(playlist_id, &track_ids).await?)
+}
+
+/// Enregistre l'ordre des titres d'une playlist (`track_ids` : toute la playlist, dans le nouvel ordre).
+#[tauri::command]
+async fn playlist_reorder(state: State<'_, AppState>, playlist_id: u64, track_ids: Vec<i64>) -> Result<(), IpcError> {
+    Ok(state.api.playlist_reorder(playlist_id, &track_ids).await?)
+}
+
+/// Crédits du titre selon Deezer (artistes, composition, paroles, production…).
+#[tauri::command]
+async fn credits(state: State<'_, AppState>, id: i64, album_id: u64) -> Result<dz_api::Credits, IpcError> {
+    Ok(state.api.credits(id, album_id).await?)
 }
 
 #[tauri::command]
@@ -1083,6 +1119,43 @@ async fn renew_flow(state: State<'_, AppState>) -> Result<(), IpcError> {
     Ok(state.player.send(PlayerCmd::FlowRenew { tracks })?)
 }
 
+/// Styles de la page « Personnaliser Flow » ; `all` : toute la liste proposée (« Tout voir »).
+#[tauri::command]
+async fn flow_styles(state: State<'_, AppState>, all: bool) -> Result<dz_api::FlowStyles, IpcError> {
+    Ok(state.api.flow_styles(all).await?)
+}
+
+/// Enregistre tous les styles inclus : numéro, activé, touché par l'utilisateur. `None` : retour aux styles de Deezer.
+#[tauri::command]
+async fn set_flow_styles(state: State<'_, AppState>, styles: Option<Vec<(String, bool, bool)>>) -> Result<(), IpcError> {
+    match styles {
+        Some(styles) => state.api.set_flow_styles(styles).await?,
+        None => state.api.reset_flow_styles().await?,
+    }
+    Ok(())
+}
+
+/// Styles d'un titre reçu du Flow (vide : pas du Flow, ou inconnus).
+#[tauri::command]
+fn flow_styles_of(state: State<'_, AppState>, id: i64) -> Vec<String> {
+    state.api.flow_styles_of(id)
+}
+
+/// Musique faite par IA écartée de Flow et des mix : réglage du compte Deezer. `on` absent : seulement lu.
+#[tauri::command]
+async fn ai_filter(state: State<'_, AppState>, on: Option<bool>) -> Result<bool, IpcError> {
+    Ok(match on {
+        Some(on) => state.api.set_ai_filter(on).await?,
+        None => state.api.ai_filter().await?,
+    })
+}
+
+/// Le réseau est revenu : la musique qui l'attendait repart tout de suite.
+#[tauri::command]
+fn network_back(state: State<'_, AppState>) -> Result<(), IpcError> {
+    Ok(state.player.send(PlayerCmd::NetworkBack)?)
+}
+
 /// « Je n'aime pas » : Deezer ne recommande plus ce titre, ou cet artiste (`artist`) ; ou de nouveau (`banned` faux).
 #[tauri::command]
 async fn ban(state: State<'_, AppState>, id: i64, artist: bool, banned: bool) -> Result<(), IpcError> {
@@ -1266,7 +1339,7 @@ async fn login_with_web(app: AppHandle, state: State<'_, AppState>) -> Result<Se
         .map_err(|e: url::ParseError| IpcError::Other(e.to_string()))?;
 
     let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(login_url))
-        .title("Connexion à Deezer")
+        .title(if state.api.lang() == "en" { "Log in to Deezer" } else { "Connexion à Deezer" })
         .inner_size(480.0, 720.0)
         .incognito(true);
     // Sous macOS le profil est déjà isolé par le mode privé ; le dossier dédié n'existe que sous Windows / Linux.
@@ -1340,7 +1413,9 @@ async fn save_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<
     // Nom choisi par l'app, jamais un chemin.
     let name = std::path::Path::new(&name).file_name().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("image.jpg"));
     // Toujours une image .jpg (c'est ce qui est envoyé) : jamais un fichier d'un autre type dans Téléchargements.
-    let path = dir.join(name.with_extension("jpg"));
+    // Nom déjà pris : « nom (2).jpg ». Avant, l'autre fichier était écrasé.
+    let stem = name.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.jpg") } else { format!("{stem} ({n}).jpg") })).find(|p| !p.exists()).unwrap_or_default();
     std::fs::write(&path, jpeg).map_err(|e| IpcError::Other(e.to_string()))?;
     Ok(path.display().to_string())
 }
@@ -1384,6 +1459,12 @@ async fn media_cover(
 #[tauri::command]
 async fn month_stats(state: State<'_, AppState>, year: Option<u32>, month: Option<u32>) -> Result<Option<dz_api::MonthStats>, IpcError> {
     Ok(state.api.month_stats(year.zip(month)).await?)
+}
+
+/// Dernier mois dont le récap est prêt (année, mois), sans charger le récap.
+#[tauri::command]
+async fn latest_month_recap(state: State<'_, AppState>) -> Result<Option<(u32, u32)>, IpcError> {
+    Ok(state.api.latest_month_recap().await?)
 }
 
 /// Récap annuel officiel de Deezer (My Deezer Year) de l'année en cours, rédigé en `lang` (« fr »). `None` : pas de récap.
@@ -2267,11 +2348,24 @@ fn tray_icon_image() -> Option<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(bytes).ok()
 }
 
+/// Langue de l'app (« fr » ou « en ») : textes écrits par Deezer et menus du Mac. L'interface, elle, se traduit toute seule.
+#[tauri::command]
+fn set_language(app: AppHandle, state: State<'_, AppState>, lang: String) {
+    let changed = state.api.lang() != lang;
+    state.api.set_language(&lang);
+    if changed && cfg!(target_os = "macos") {
+        if let Err(e) = app_menu(&app, lang == "en").and_then(|m| app.set_menu(m)) {
+            log_error_line(&format!("menu indisponible : {e}"));
+        }
+    }
+}
+
 /// Menu de l'application sous macOS : « Quitter » (Cmd+Q) quitte vraiment (sinon l'app resterait dans la barre de menus)
 /// et le menu Édition rend Cmd+C / Cmd+V / Cmd+A utilisables dans les champs de saisie.
-fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+fn app_menu(app: &AppHandle, en: bool) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let quit = MenuItem::with_id(app, "quit-app", "Quitter Deezer Lite", true, Some("CmdOrCtrl+Q"))?;
+    let t = |fr: &'static str, english: &'static str| if en { english } else { fr };
+    let quit = MenuItem::with_id(app, "quit-app", t("Quitter Deezer Lite", "Quit Deezer Lite"), true, Some("CmdOrCtrl+Q"))?;
     let app_menu = Submenu::with_items(
         app,
         "Deezer Lite",
@@ -2280,7 +2374,7 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let edit = Submenu::with_items(
         app,
-        "Édition",
+        t("Édition", "Edit"),
         true,
         &[
             &PredefinedMenuItem::undo(app, None)?,
@@ -2297,21 +2391,21 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
     // empêcherait de taper un espace dans la recherche ; la page la gère toujours.
     let controls = Submenu::with_items(
         app,
-        "Commandes",
+        t("Commandes", "Controls"),
         true,
         &[
-            &MenuItem::with_id(app, "cmd-play", "Lecture/Pause", true, None::<&str>)?,
-            &MenuItem::with_id(app, "cmd-next", "Suivant", true, Some("CmdOrCtrl+Right"))?,
-            &MenuItem::with_id(app, "cmd-prev", "Précédent", true, Some("CmdOrCtrl+Left"))?,
+            &MenuItem::with_id(app, "cmd-play", t("Lecture/Pause", "Play/Pause"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "cmd-next", t("Suivant", "Next"), true, Some("CmdOrCtrl+Right"))?,
+            &MenuItem::with_id(app, "cmd-prev", t("Précédent", "Previous"), true, Some("CmdOrCtrl+Left"))?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "cmd-vol-up", "Augmenter le volume", true, Some("CmdOrCtrl+Up"))?,
-            &MenuItem::with_id(app, "cmd-vol-down", "Baisser le volume", true, Some("CmdOrCtrl+Down"))?,
+            &MenuItem::with_id(app, "cmd-vol-up", t("Augmenter le volume", "Increase Volume"), true, Some("CmdOrCtrl+Up"))?,
+            &MenuItem::with_id(app, "cmd-vol-down", t("Baisser le volume", "Decrease Volume"), true, Some("CmdOrCtrl+Down"))?,
         ],
     )?;
     // Fenêtre : Zoom et Plein écran (⌃⌘F) natifs du Mac, en plus de Réduire et Fermer.
     let window = Submenu::with_items(
         app,
-        "Fenêtre",
+        t("Fenêtre", "Window"),
         true,
         &[
             &PredefinedMenuItem::minimize(app, None)?,
@@ -2321,7 +2415,11 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
             &PredefinedMenuItem::close_window(app, None)?,
         ],
     )?;
-    app.set_menu(Menu::with_items(app, &[&app_menu, &edit, &controls, &window])?)?;
+    Menu::with_items(app, &[&app_menu, &edit, &controls, &window])
+}
+
+fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    app.set_menu(app_menu(app, false)?)?; // en français jusqu'à ce que l'interface donne la langue (voir `set_language`)
     app.on_menu_event(|app, ev| {
         let state = app.state::<AppState>();
         let player = &state.player;
@@ -2733,6 +2831,7 @@ fn main() {
                 player,
                 theme: ThemeEngine::new(&dir),
                 _watcher: Mutex::new(Some(watcher)),
+                stop_upload: Mutex::default(),
             });
             app.manage(media);
             if cfg!(target_os = "macos") {
@@ -2746,7 +2845,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_version, check_update, open_update, renew_flow, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            app_version, check_update, open_update, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile

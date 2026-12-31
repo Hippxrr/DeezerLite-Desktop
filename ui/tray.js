@@ -2,6 +2,7 @@
 const { invoke, Channel } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
+translatePage(); followLanguage();
 // Pochette choisie sur cet ordinateur pour un MP3 importé (numéro négatif), lue dans la base des pochettes de l'app
 // (la même que la fenêtre principale) ; `null` sinon.
 // Connexion rouverte si le moteur web la coupe (veille, redémarrage de son service de stockage), comme dans la fenêtre
@@ -94,7 +95,7 @@ function paintSeek(pos = nowPos()) {
   bar.style.setProperty("--p", `${dur ? (pos / dur) * 100 : 0}%`);
   $("tcur").textContent = fmt(pos);
   $("ttot").textContent = fmt(dur);
-  bar.setAttribute("aria-valuetext", `${fmt(pos)} sur ${fmt(dur)}`); // lu par le lecteur d'écran (pas des millisecondes)
+  bar.setAttribute("aria-valuetext", tr("{0} sur {1}", fmt(pos), fmt(dur))); // lu par le lecteur d'écran (pas des millisecondes)
   $("seekbox").classList.toggle("off", !hasTrack || !dur);
 }
 // Minuteur actif seulement pendant la lecture, fenêtre visible : en pause ou masquée, aucun réveil.
@@ -168,11 +169,11 @@ try {
   const r = localStorage.getItem("repeat");
   if (["off", "all", "one"].includes(r)) repeat = r;
 } catch { /* ignoré */ }
-const REPEAT_LABEL = { off: "Répéter : désactivé", all: "Répéter la file", one: "Répéter le titre" };
+const REPEAT_LABEL = { off: tr("Répéter : désactivé"), all: tr("Répéter la file"), one: tr("Répéter le titre") };
 function paintModes() {
   $("shuffle").classList.toggle("active", shuffle);
   $("shuffle").setAttribute("aria-pressed", String(shuffle));
-  $("shuffle").setAttribute("aria-label", shuffle ? "Aléatoire : activé" : "Aléatoire : désactivé");
+  $("shuffle").setAttribute("aria-label", shuffle ? tr("Aléatoire : activé") : tr("Aléatoire : désactivé"));
   $("repeat").classList.toggle("active", repeat !== "off");
   setIcon($("repeat"), repeat === "one" ? "repeat-1" : "repeat");
   $("repeat").setAttribute("aria-label", REPEAT_LABEL[repeat]);
@@ -215,7 +216,7 @@ applyExplicit();
 let trayTrackId = null;
 function setTrack(t) {
   hasTrack = !!t;
-  $("title").textContent = t ? t.title : "Rien en lecture";
+  $("title").textContent = t ? t.title : tr("Rien en lecture");
   $("title").classList.toggle("xp-before", !!t && !!t.explicit);
   $("artist").textContent = t ? t.artist : "";
   $("cover").src = t && t.cover_url ? t.cover_url : FALLBACK;
@@ -284,5 +285,5 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") invoke("cl
     if (snap.current) setTrack(snap.current);
     paintVolume(Math.round(snap.volume * 100));
   } catch { /* ignoré */ }
-  invoke("tray_ready"); // la fenêtre n'apparaît qu'une fois prête
+  if (firstLoad()) invoke("tray_ready"); // la fenêtre n'apparaît qu'une fois prête
 })();

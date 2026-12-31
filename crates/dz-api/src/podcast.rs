@@ -164,7 +164,7 @@ impl DeezerClient {
     /// Page d'un podcast, avec `nb` épisodes à partir de `start`.
     pub async fn podcast(&self, id: u64, start: u32, nb: u32) -> Result<Podcast> {
         let uid = self.user_id().await.unwrap_or(0);
-        let body = json!({ "SHOW_ID": id.to_string(), "NB": nb, "START": start, "LANG": "fr", "USER_ID": uid.to_string() });
+        let body = json!({ "SHOW_ID": id.to_string(), "NB": nb, "START": start, "LANG": self.lang(), "USER_ID": uid.to_string() });
         let r: Value = self.gw("deezer.pageShow", &body).await?;
         let data = r.get("DATA").unwrap_or(&Value::Null);
         let card = podcast_card(data).ok_or(DeezerError::NoMediaSource)?;

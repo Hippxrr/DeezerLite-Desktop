@@ -31,10 +31,36 @@ pub struct LyricLine {
 /// Paroles d'un titre sur le service récent de Deezer : lignes synchronisées, sinon le texte seul.
 /// « Écouté récemment » du site de Deezer : seulement le type et le numéro de chaque élément (voir `add_flow_to_recent`).
 const PIPE_RECENT: &str = "query RecentlyPlayed { me { recentlyPlayed(first: 40) { edges { node { __typename ... on Album { id } ... on Artist { id } ... on Playlist { id } ... on Podcast { id } ... on FlowConfig { id } } } } } }";
-const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds } } } }";
+const PIPE_LYRICS: &str = "query TrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright synchronizedLines { line milliseconds duration } } } }";
 
 /// Titres aimés coupés par le réseau en cours de route (message traduit par les apps).
 const LOVED_INCOMPLETE: &str = "titres aimés incomplets (réseau), réessaie";
+
+/// Lignes synchronisées (« ligne, durée chantée en ms ») avec une ligne vide à chaque passage sans voix : avant le premier mot
+/// (4 s au moins), et quand la ligne suivante part plus de 5 s après la fin de celle-ci. Les lignes vides de Deezer sont gardées.
+pub(crate) fn with_breaks(lines: Vec<(LyricLine, u64)>) -> Vec<LyricLine> {
+    let blank = |l: &LyricLine| l.text.trim().is_empty();
+    let mut out: Vec<LyricLine> = Vec::with_capacity(lines.len() + 4);
+    // Fin du chant jusqu'ici, et silence minimal pour montrer une pause. Deux voix à la fois : la fin la plus tardive (un
+    // chœur court pendant une longue ligne ne marque pas une pause).
+    let mut sung = Some((0, 4000));
+    let mut end = 0;
+    for (line, duration) in lines {
+        if let Some((end, gap)) = sung.filter(|_| !blank(&line)) {
+            if line.ms > end + gap {
+                out.push(LyricLine { ms: end, text: String::new() });
+            }
+        }
+        // Deux lignes vides de suite : un seul passage.
+        if blank(&line) && out.last().is_some_and(blank) {
+            continue;
+        }
+        end = end.max(line.ms + duration);
+        sung = (!blank(&line) && duration > 0).then_some((end, 5000));
+        out.push(line);
+    }
+    out
+}
 
 /// Réponse finale quand le service récent n'a rien donné (`failed` : son erreur), et l'ancien non plus, qui n'a pas toutes les
 /// paroles. Le récent a dit qu'il n'en a pas : c'est sûr. Injoignable ou en panne : on ne sait pas. Avant, une erreur passagère
@@ -51,13 +77,13 @@ fn either_lyrics(failed: Option<DeezerError>, old: Option<Lyrics>) -> Result<Opt
 fn lyrics_from_pipe(data: &Value) -> Option<Lyrics> {
     let l = data.pointer("/track/lyrics").filter(|v| !v.is_null())?;
     let copyright = vs(l, "copyright");
-    let synced: Vec<LyricLine> = l
+    let synced: Vec<(LyricLine, u64)> = l
         .get("synchronizedLines")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|x| x.get("milliseconds").is_some_and(|m| !m.is_null())).map(|x| LyricLine { ms: vn(x, "milliseconds"), text: vs(x, "line") }).collect())
+        .map(|a| a.iter().filter(|x| x.get("milliseconds").is_some_and(|m| !m.is_null())).map(|x| (LyricLine { ms: vn(x, "milliseconds"), text: vs(x, "line") }, vn(x, "duration"))).collect())
         .unwrap_or_default();
-    if synced.iter().any(|x| !x.text.trim().is_empty()) {
-        return Some(Lyrics { synced: true, lines: synced, copyright, source: "deezer" });
+    if synced.iter().any(|(x, _)| !x.text.trim().is_empty()) {
+        return Some(Lyrics { synced: true, lines: with_breaks(synced), copyright, source: "deezer" });
     }
     let text = vs(l, "text");
     if text.trim().is_empty() {
@@ -132,6 +158,8 @@ pub struct Collection {
     pub related: Vec<Card>,
     /// Date de sortie « AAAA-MM-JJ » (page album), affichée dans l'en-tête.
     pub release_date: Option<String>,
+    /// Artistes principaux (page album) : leur nom mène à leur page.
+    pub artists: Vec<Card>,
 }
 
 /// 1234567 -> « 1 234 567 » (espace insécable fine).
@@ -547,6 +575,14 @@ fn release_card(a: &Value) -> Option<Card> {
     })
 }
 
+/// Artistes principaux d'un album (`ROLE_ID` 0, sans les featurings), sinon celui de l'album.
+fn album_artists(d: &Value) -> Vec<Card> {
+    let all = d.get("ARTISTS").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let main: Vec<Value> = all.iter().filter(|a| vs(a, "ROLE_ID") == "0").cloned().collect();
+    let cards = artist_cards(if main.is_empty() { all } else { &main });
+    if cards.is_empty() { artist_cards(std::slice::from_ref(d)) } else { cards }
+}
+
 fn artist_cards(items: &[Value]) -> Vec<Card> {
     items
         .iter()
@@ -814,7 +850,7 @@ impl DeezerClient {
             "horizontal-list": ["track", "song"],
             "item-highlight": [], "ads": [], "message": [], "list": []
         });
-        let body = json!({ "PAGE": name, "VERSION": "2.5", "SUPPORT": support, "LANG": "fr", "OPTIONS": { "USER_ID": uid.to_string() } });
+        let body = json!({ "PAGE": name, "VERSION": "2.5", "SUPPORT": support, "LANG": self.lang(), "OPTIONS": { "USER_ID": uid.to_string() } });
         self.gw("page.get", &body).await
     }
 
@@ -922,6 +958,7 @@ impl DeezerClient {
             related: Vec::new(),
             appears_on: Vec::new(),
             release_date: None,
+            artists: Vec::new(),
         })
     }
 
@@ -1203,8 +1240,9 @@ impl DeezerClient {
     pub async fn flow(&self) -> Result<Vec<TrackInfo>> {
         let uid = self.user_id().await?;
         let r: Value = self.gw("radio.getUserRadio", &json!({ "user_id": uid.to_string() })).await?;
-        let items = r.get("data").and_then(Value::as_array).or_else(|| r.as_array());
-        let t = main_artist_only(tracks(items.map_or(&[][..], Vec::as_slice)));
+        let items = r.get("data").and_then(Value::as_array).or_else(|| r.as_array()).map_or(&[][..], Vec::as_slice);
+        self.note_flow_genres(items);
+        let t = main_artist_only(tracks(items));
         if t.is_empty() {
             return Err(DeezerError::EmptyResults);
         }
@@ -1238,6 +1276,7 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "loved" => {
@@ -1256,6 +1295,7 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "playlist" => {
@@ -1264,7 +1304,7 @@ impl DeezerClient {
                 const MAX_TRACKS: usize = 50_000;
                 use std::sync::atomic::Ordering::Relaxed;
                 let page = |start: usize| {
-                    let body = json!({ "playlist_id": sid.clone(), "lang": "fr", "nb": PAGE, "start": start, "tags": true, "header": true });
+                    let body = json!({ "playlist_id": sid.clone(), "lang": self.lang(), "nb": PAGE, "start": start, "tags": true, "header": true });
                     async move { self.gw::<Value>("deezer.pagePlaylist", &body).await }.boxed()
                 };
                 let mut r: Value = page(0).await?;
@@ -1352,12 +1392,13 @@ impl DeezerClient {
                     related: Vec::new(),
                     appears_on: Vec::new(),
                     release_date: None,
+                    artists: Vec::new(),
                 })
             }
             "album" => {
                 // `nb` 0 : tous les titres de l'album, sans les autres albums de l'artiste ni ses commentaires, que l'app
                 // n'affiche pas (8 fois moins de données, 5 fois plus vite).
-                let mut body = json!({ "alb_id": sid, "lang": "fr", "header": true, "tab": 0, "nb": 0 });
+                let mut body = json!({ "alb_id": sid, "lang": self.lang(), "header": true, "tab": 0, "nb": 0 });
                 let mut r: Value = self.gw("deezer.pageAlbum", &body).await?;
                 if data(&r, "SONGS").is_empty() {
                     body["nb"] = Value::Null;
@@ -1380,11 +1421,12 @@ impl DeezerClient {
                     release_date: crate::pick_release_date(
                         ["ORIGINAL_RELEASE_DATE", "DIGITAL_RELEASE_DATE", "PHYSICAL_RELEASE_DATE"].map(|k| d.get(k).and_then(Value::as_str)),
                     ),
+                    artists: album_artists(&d),
                 })
             }
             "artist" => {
                 // Onglet 1 : la même page sans la première liste d'albums (3 fois moins de données), inutile ici.
-                let page_body = json!({ "art_id": sid, "lang": "fr", "tab": 1 });
+                let page_body = json!({ "art_id": sid, "lang": self.lang(), "tab": 1 });
                 let disco_body = json!({ "art_id": sid, "discography_mode": "all", "nb": 500, "nb_songs": 0, "start": 0 });
                 let page = self.gw::<Value>("deezer.pageArtist", &page_body);
                 // pageArtist ne renvoie qu'une partie des albums : la discographie complète vient d'une autre méthode.
@@ -1397,7 +1439,7 @@ impl DeezerClient {
                     Ok(v) => v.get("data").and_then(Value::as_array).cloned().unwrap_or_default(),
                     // Repli : les albums de la page (onglet 0).
                     Err(_) => {
-                        let body = json!({ "art_id": sid, "lang": "fr", "tab": 0 });
+                        let body = json!({ "art_id": sid, "lang": self.lang(), "tab": 0 });
                         take_data(&mut self.gw::<Value>("deezer.pageArtist", &body).await.unwrap_or_default(), "ALBUMS")
                     }
                 };
@@ -1472,6 +1514,7 @@ impl DeezerClient {
                     albums: releases,
                     appears_on,
                     release_date: None,
+                    artists: Vec::new(),
                     latest,
                     related: artist_cards(data(&r, "RELATED_ARTISTS")),
                 })
@@ -1482,7 +1525,7 @@ impl DeezerClient {
 
     /// En-tête d'une playlist (`DATA` : titre, pochette, empreinte), sans ses titres : environ 0,5 Ko.
     async fn playlist_head(&self, id: u64) -> Result<Value> {
-        let body = json!({ "playlist_id": id.to_string(), "lang": "fr", "nb": 0, "start": 0, "tags": true, "header": true });
+        let body = json!({ "playlist_id": id.to_string(), "lang": self.lang(), "nb": 0, "start": 0, "tags": true, "header": true });
         let mut r: Value = self.gw("deezer.pagePlaylist", &body).await?;
         Ok(r.get_mut("DATA").map(Value::take).unwrap_or(Value::Null))
     }
@@ -1520,19 +1563,19 @@ impl DeezerClient {
             Err(e) => return Err(e),
         };
         let copyright = vs(&r, "LYRICS_COPYRIGHTS");
-        let synced: Vec<LyricLine> = r
+        let synced: Vec<(LyricLine, u64)> = r
             .get("LYRICS_SYNC_JSON")
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
                     .filter(|l| l.get("milliseconds").is_some())
-                    .map(|l| LyricLine { ms: vn(l, "milliseconds"), text: vs(l, "line") })
+                    .map(|l| (LyricLine { ms: vn(l, "milliseconds"), text: vs(l, "line") }, vn(l, "duration")))
                     .collect()
             })
             .unwrap_or_default();
         // Une ligne vide en tête ou en fin ne sert à rien ; les lignes vides au milieu marquent un silence.
-        if synced.iter().any(|l| !l.text.trim().is_empty()) {
-            return Ok(Some(Lyrics { synced: true, lines: synced, copyright, source: "deezer" }));
+        if synced.iter().any(|(l, _)| !l.text.trim().is_empty()) {
+            return Ok(Some(Lyrics { synced: true, lines: with_breaks(synced), copyright, source: "deezer" }));
         }
         let text = vs(&r, "LYRICS_TEXT");
         if text.trim().is_empty() {
@@ -1576,33 +1619,52 @@ impl DeezerClient {
         Ok(())
     }
 
-    /// Ajoute un titre à une playlist de l'utilisateur.
-    pub async fn playlist_add(&self, playlist_id: u64, track_id: i64) -> Result<()> {
-        let body = json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]], "offset": -1 });
-        match self.gw::<Value>("playlist.addSongs", &body).await {
-            // Refusé : il y est peut-être déjà. Dit simplement (avant, la réponse brute de Deezer).
+    /// Ajoute des titres à la fin d'une playlist de l'utilisateur, dans l'ordre donné. Plusieurs titres refusés parce que
+    /// certains y sont déjà : seuls ceux qui manquent sont envoyés. Tous y sont : dit simplement (avant, la réponse brute de Deezer).
+    /// Renvoie le nombre de titres vraiment ajoutés.
+    pub async fn playlist_add(&self, playlist_id: u64, track_ids: &[i64]) -> Result<usize> {
+        let add = |ids: Vec<i64>| async move {
+            let body = json!({ "playlist_id": playlist_id.to_string(), "songs": playlist_songs(&ids), "offset": -1 });
+            self.gw::<Value>("playlist.addSongs", &body).await.map(|_| ids.len())
+        };
+        match add(track_ids.to_vec()).await {
             Err(DeezerError::Gateway(g)) => {
-                let there = self.collection("playlist", playlist_id).await.is_ok_and(|c| c.tracks.iter().any(|t| t.id == track_id));
-                Err(if there { DeezerError::AlreadyThere } else { DeezerError::Gateway(g) })
+                let Ok(list) = self.collection("playlist", playlist_id).await else { return Err(DeezerError::Gateway(g)) };
+                let there: std::collections::HashSet<i64> = list.tracks.iter().map(|t| t.id).collect();
+                let missing: Vec<i64> = track_ids.iter().copied().filter(|id| !there.contains(id)).collect();
+                match missing.len() {
+                    0 => Err(DeezerError::AlreadyThere),
+                    n if n == track_ids.len() => Err(DeezerError::Gateway(g)), // aucun n'y est : le refus vient d'ailleurs
+                    _ => add(missing).await,
+                }
             }
-            done => done.map(|_| ()),
+            done => done,
         }
     }
 
-    /// Retire un titre d'une playlist de l'utilisateur.
-    pub async fn playlist_remove(&self, playlist_id: u64, track_id: i64) -> Result<()> {
+    /// Retire des titres d'une playlist de l'utilisateur.
+    pub async fn playlist_remove(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
         let _: Value = self
-            .gw("playlist.deleteSongs", &json!({ "playlist_id": playlist_id.to_string(), "songs": [[track_id.to_string(), 0]] }))
+            .gw("playlist.deleteSongs", &json!({ "playlist_id": playlist_id.to_string(), "songs": playlist_songs(track_ids) }))
             .await?;
         Ok(())
     }
 
+    /// Range une de ses playlists dans cet ordre. Relue juste avant : un titre retiré entre-temps depuis un autre appareil
+    /// n'est pas renvoyé à Deezer. Un titre ajouté entre-temps reste (vérifié : Deezer garde ceux absents de la liste).
+    pub async fn playlist_reorder(&self, playlist_id: u64, track_ids: &[i64]) -> Result<()> {
+        let there: std::collections::HashSet<i64> = self.collection("playlist", playlist_id).await?.tracks.iter().map(|t| t.id).collect();
+        let order: Vec<String> = track_ids.iter().filter(|id| there.contains(id)).map(i64::to_string).collect();
+        let done: Value = self.gw("playlist.updateOrder", &json!({ "playlist_id": playlist_id.to_string(), "position": 0, "order": order })).await?;
+        // Deezer répond « true » : autre chose, l'ordre n'a pas changé, la page doit remettre l'ancien.
+        if done == Value::Bool(true) { Ok(()) } else { Err(DeezerError::EmptyResults) }
+    }
+
     /// Crée une playlist (privée) contenant éventuellement des titres ; renvoie son identifiant.
     pub async fn playlist_create(&self, title: &str, public: bool, track_ids: &[i64]) -> Result<u64> {
-        let songs: Vec<Value> = track_ids.iter().map(|id| json!([id.to_string(), 0])).collect();
         let status = if public { 0 } else { 1 };
         let r: Value = self
-            .gw("playlist.create", &json!({ "title": title, "description": "", "status": status, "songs": songs }))
+            .gw("playlist.create", &json!({ "title": title, "description": "", "status": status, "songs": playlist_songs(track_ids) }))
             .await?;
         let id = match &r {
             Value::Number(n) => n.as_u64().unwrap_or(0),
@@ -1641,6 +1703,11 @@ impl DeezerClient {
         let _: Value = self.gw(method, &Value::Object(body)).await?;
         Ok(())
     }
+}
+
+/// Titres dans la forme attendue par Deezer (`playlist.create`, `addSongs`, `deleteSongs`).
+fn playlist_songs(ids: &[i64]) -> Vec<Value> {
+    ids.iter().map(|id| json!([id.to_string(), 0])).collect()
 }
 
 #[cfg(test)]
@@ -1789,6 +1856,42 @@ mod tests {
         assert_eq!(search_artists(&items, "angel").1.map(|c| c.id), Some(7));
     }
     use super::*;
+
+    #[test]
+    fn lyrics_breaks_get_an_empty_line() {
+        let line = |ms: u64, d: u64, t: &str| json!({ "line": t, "milliseconds": ms, "duration": d });
+        let shown = |lines: Vec<Value>| -> Vec<(u64, String)> {
+            let l = lyrics_from_pipe(&json!({ "track": { "lyrics": { "synchronizedLines": lines } } })).unwrap();
+            l.lines.into_iter().map(|x| (x.ms, x.text)).collect()
+        };
+        let s = |ms: u64, t: &str| (ms, t.to_owned());
+        // Intro de 9 s, puis 8 s sans voix après « un » ; 3 s seulement après « deux ».
+        assert_eq!(shown(vec![line(9000, 2000, "un"), line(19000, 2000, "deux"), line(24000, 2000, "trois")]),
+                   [s(0, ""), s(9000, "un"), s(11000, ""), s(19000, "deux"), s(24000, "trois")]);
+        // Lignes vides de Deezer : gardées, sans doublon. Durée inconnue ou paroles dès le début : rien d'ajouté.
+        assert_eq!(shown(vec![line(1000, 2000, "un"), line(3000, 0, ""), line(6000, 0, ""), line(20000, 0, "deux"), line(60000, 0, "trois")]),
+                   [s(1000, "un"), s(3000, ""), s(20000, "deux"), s(60000, "trois")]);
+        // Chœur court pendant une longue ligne : la pause part de la fin de la longue, ou n'existe pas.
+        assert_eq!(shown(vec![line(1000, 19000, "un"), line(2000, 1000, "oh"), line(22000, 1000, "deux")]),
+                   [s(1000, "un"), s(2000, "oh"), s(22000, "deux")]);
+        assert_eq!(shown(vec![line(1000, 9000, "un"), line(2000, 1000, "oh"), line(22000, 1000, "deux")]),
+                   [s(1000, "un"), s(2000, "oh"), s(10000, ""), s(22000, "deux")]);
+        // Lignes qui se chevauchent : pas d'erreur.
+        assert_eq!(shown(vec![line(1000, 9000, "un"), line(2000, 1000, "deux")]), [s(1000, "un"), s(2000, "deux")]);
+    }
+
+    #[test]
+    fn album_artists_are_the_main_ones() {
+        use serde_json::json;
+        let d = json!({ "ART_ID": "1", "ART_NAME": "A", "ARTISTS": [
+            { "ART_ID": "1", "ART_NAME": "A", "ROLE_ID": "0" },
+            { "ART_ID": "2", "ART_NAME": "B", "ROLE_ID": "0" },
+            { "ART_ID": "3", "ART_NAME": "C", "ROLE_ID": "5" },
+        ] });
+        assert_eq!(album_artists(&d).iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2], "featuring laissé de côté");
+        let alone = album_artists(&json!({ "ART_ID": "7", "ART_NAME": "X" }));
+        assert_eq!((alone.len(), alone[0].id, alone[0].kind), (1, 7, "artist"), "sans liste : l'artiste de l'album");
+    }
 
     #[tokio::test]
     async fn playlists_beyond_one_page_are_fully_loaded() {

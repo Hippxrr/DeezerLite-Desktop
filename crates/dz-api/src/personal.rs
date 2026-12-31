@@ -2,6 +2,9 @@
 //! Mêmes appels que le site (`personal_song.*`, envoi sur `upload.deezer.com`). Les MP3 importés ont des identifiants
 //! négatifs ; ils se lisent comme les autres titres (format `MP3_MISC`).
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -43,7 +46,8 @@ impl DeezerClient {
     }
 
     /// Envoie un MP3 sur le compte (formulaire multipart, champ « file », comme le site). Renvoie la réponse du serveur.
-    pub async fn upload_personal_song(&self, file_name: &str, mp3: Vec<u8>) -> Result<Value> {
+    /// `progress(envoyé, total)` : octets, à chaque morceau parti.
+    pub async fn upload_personal_song(&self, file_name: &str, mp3: Vec<u8>, progress: impl Fn(u64, u64) + Send + 'static) -> Result<Value> {
         let session = self.session().await.ok_or_else(|| DeezerError::Gateway("session Deezer fermée".into()))?;
         self.owned_by(self.asking(), session.user_id)?; // jamais chez un autre profil
         let sid = session.sid.ok_or_else(|| DeezerError::Gateway("session Deezer sans identifiant".into()))?;
@@ -66,21 +70,29 @@ impl DeezerClient {
         );
         let body = crate::cover::multipart_body(&boundary, "file", &name, "audio/mpeg", &mp3);
         drop(mp3); // déjà copié dans le formulaire : une copie de moins en mémoire pendant l'envoi
+        let total = body.len();
         // Client à part, sans délai de lecture : Deezer ne répond qu'une fois tout reçu. Avec celui de la session, un envoi de plus
         // de 20 s (gros MP3, réseau lent) échouait toujours.
-        let answer: Value = Self::http_builder(self.jar.clone())
+        let moved = Arc::new(Mutex::new(Instant::now()));
+        let last = moved.clone();
+        let progress = move |sent, total| {
+            if let Ok(mut at) = last.lock() {
+                *at = Instant::now();
+            }
+            progress(sent, total)
+        };
+        let request = Self::http_builder(self.jar.clone())
             .build()?
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
-            // Limite pour tout l'envoi, selon la taille (au moins 32 Ko par seconde). Avant, 5 minutes au plus : un gros MP3 sur un
-            // réseau lent n'arrivait jamais au bout.
-            .timeout(std::time::Duration::from_secs(300 + body.len() as u64 / 32_000))
-            .body(body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            // Taille donnée : sans elle, un corps envoyé par morceaux part en « chunked ».
+            .header(reqwest::header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(in_pieces(body, progress)))
+            .send();
+        // 5 minutes sans que rien parte ni réponse. Avant, 5 minutes pour tout l'envoi : un gros MP3 sur un réseau lent n'arrivait
+        // jamais au bout.
+        let answer: Value =
+            unless_stalled(async { Ok(request.await?.error_for_status()?.json().await?) }, &moved, Duration::from_secs(300)).await?;
         if let Some(e) = answer.get("error").filter(|e| crate::cover::has_content(e)) {
             return Err(DeezerError::Gateway(format!("envoi du MP3 refusé : {e}")));
         }
@@ -129,7 +141,7 @@ impl DeezerClient {
         let looked: Vec<Result<()>> = stream::iter(mine)
             .map(|pid| async move {
                 if self.collection("playlist", pid).await?.tracks.iter().any(|t| t.id == id) {
-                    self.playlist_remove(pid, id).await?;
+                    self.playlist_remove(pid, &[id]).await?;
                 }
                 Ok(())
             })
@@ -138,6 +150,33 @@ impl DeezerClient {
             .await;
         Ok(all && looked.iter().all(Result::is_ok))
     }
+}
+
+/// Attend `work`, abandonné si `moved` (dernier avancement) date de plus de `limit`.
+async fn unless_stalled<T>(work: impl std::future::Future<Output = Result<T>>, moved: &Mutex<Instant>, limit: Duration) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        let left = limit.saturating_sub(moved.lock().map_or(limit, |at| at.elapsed()));
+        if left.is_zero() {
+            return Err(DeezerError::Unreachable);
+        }
+        tokio::select! {
+            done = &mut work => return done,
+            () = tokio::time::sleep(left) => {}
+        }
+    }
+}
+
+/// Corps du formulaire envoyé par morceaux de 64 Kio : `progress(envoyé, total)` à chaque départ. Avant, il partait d'un bloc, sans
+/// aucun moyen de savoir où en était un envoi de plusieurs minutes.
+fn in_pieces(body: Vec<u8>, progress: impl Fn(u64, u64) + Send + 'static) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static {
+    const PIECE: usize = 64 << 10;
+    let total = body.len();
+    futures_util::stream::iter((0..total).step_by(PIECE).map(move |at| {
+        let end = (at + PIECE).min(total);
+        progress(end as u64, total as u64);
+        Ok(body[at..end].to_vec())
+    }))
 }
 
 /// Vrai si le fichier contient du son MP3 (MPEG audio) : une trame valable suivie d'une autre du même genre, au début
@@ -623,5 +662,66 @@ mod tests {
     fn id3_length_counts_header_and_footer() {
         let t = tag_mp3(b"x", "a", "", "", None);
         assert_eq!(id3_len(&t), t.len() - 1);
+    }
+
+    /// Envoi lent mais qui avance : jamais coupé, même bien plus long que la limite ; à l'arrêt : abandonné.
+    #[tokio::test]
+    async fn only_a_stalled_upload_is_given_up() {
+        let limit = Duration::from_millis(400);
+        let moved = Mutex::new(Instant::now());
+        let slow = async {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                *moved.lock().unwrap() = Instant::now();
+            }
+            Ok(7)
+        };
+        assert_eq!(unless_stalled(slow, &moved, limit).await.unwrap(), 7);
+        let dead = std::future::pending::<Result<()>>();
+        assert!(matches!(unless_stalled(dead, &moved, limit).await, Err(DeezerError::Unreachable)));
+    }
+
+    /// Envoi par morceaux : le serveur reçoit le même corps, avec sa taille, et la progression va jusqu'au bout.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_body_sent_in_pieces_arrives_whole_with_its_progress() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let wanted = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
+            let head = loop {
+                let n = socket.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            while got.len() < head + wanted.len() {
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0, "corps coupé");
+                got.extend_from_slice(&buf[..n]);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            let headers = String::from_utf8_lossy(&got[..head]).to_lowercase();
+            assert!(headers.contains("content-length: 200000") && !headers.contains("chunked"), "{headers}");
+            assert!(got[head..] == wanted[..]);
+        });
+        let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = steps.clone();
+        let total = body.len();
+        let stream = in_pieces(body, move |sent, total| seen.lock().unwrap().push((sent, total)));
+        let answer = reqwest::Client::new()
+            .post(url)
+            .header(reqwest::header::CONTENT_LENGTH, total)
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success());
+        server.join().unwrap();
+        assert_eq!(*steps.lock().unwrap(), [(65_536, 200_000), (131_072, 200_000), (196_608, 200_000), (200_000, 200_000)]);
     }
 }

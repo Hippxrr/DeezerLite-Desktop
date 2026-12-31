@@ -3,6 +3,7 @@
 const { invoke, Channel } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
+translatePage(); followLanguage();
 // Pochette choisie sur cet ordinateur pour un MP3 importé (numéro négatif), lue dans la base des pochettes de l'app
 // (la même que la fenêtre principale) ; `null` sinon.
 // Connexion rouverte si le moteur web la coupe (veille, redémarrage de son service de stockage), comme dans la fenêtre
@@ -85,7 +86,7 @@ function setTrack(t) {
   $("art").src = (t && big(t.cover_url)) || FALLBACK;
   // MP3 importé : la pochette choisie sur cet ordinateur, comme dans la fenêtre principale (si c'est toujours lui).
   localCover(t).then((own) => { if (own && shownId === t.id) $("art").src = own; });
-  $("title").textContent = t ? t.title : "Rien en lecture";
+  $("title").textContent = t ? t.title : tr("Rien en lecture");
   $("title").classList.toggle("xp-before", !!t && !!t.explicit);
   $("artist").textContent = t ? t.artist : "";
   $("hud").classList.toggle("off", !t);
@@ -230,5 +231,5 @@ document.addEventListener("keydown", (e) => {
     const snap = await invoke("player_now"); // titre en cours seulement (pas toute la file)
     if (snap.current) setTrack(snap.current);
   } catch { /* ignoré */ }
-  invoke("cover_ready"); // la fenêtre n'apparaît qu'une fois prête (pas de flash)
+  if (firstLoad()) invoke("cover_ready"); // la fenêtre n'apparaît qu'une fois prête (pas de flash)
 })();

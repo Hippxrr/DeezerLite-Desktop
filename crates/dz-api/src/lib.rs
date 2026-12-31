@@ -16,8 +16,10 @@ mod podcast;
 pub use podcast::{is_episode, Podcast, EPISODE_BASE};
 mod genius;
 mod lrclib;
+mod credits;
+pub use credits::{CreditRole, Credits};
 mod flow;
-pub use flow::{Refused, RefusedList};
+pub use flow::{FlowStyle, FlowStyles, Refused, RefusedList};
 mod update;
 pub use update::{is_newer, Release};
 mod personal;
@@ -281,6 +283,8 @@ pub struct DeezerClient {
     podcasts: std::sync::atomic::AtomicBool,
     /// Rangée « Écouté récemment » affichée (voir `set_recent`).
     recent_on: std::sync::atomic::AtomicBool,
+    /// Langue de l'app (voir `set_language`), pour les textes écrits par Deezer (rangées de l'accueil, genres, mix).
+    lang: std::sync::RwLock<String>,
     /// Compte Famille : profil à ouvrir à chaque session (`None` : celui par défaut, le titulaire).
     profile: std::sync::Mutex<Option<u64>>,
     /// Profils du compte, lus sur la session du titulaire (une session rattachée à un profil enfant ne les voit
@@ -303,13 +307,27 @@ pub struct DeezerClient {
     listener: std::sync::atomic::AtomicU64,
     /// Augmenté à chaque « j'aime » : un chargement des Titres aimés commencé avant n'est pas gardé (il n'en tient pas compte).
     loved_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Styles de chaque titre reçu du Flow (voir `flow_styles_of`).
+    flow_genres: std::sync::Mutex<std::collections::HashMap<i64, Vec<String>>>,
 }
 
 impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), renewed: std::sync::Mutex::new(None), listener: Default::default(), loved_gen: Arc::default() })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), renewed: std::sync::Mutex::new(None), listener: Default::default(), loved_gen: Arc::default(), lang: std::sync::RwLock::new("fr".into()), flow_genres: std::sync::Mutex::default() })
+    }
+
+    /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
+    pub fn set_language(&self, lang: &str) {
+        if self.lang() != lang {
+            *self.lang.write().unwrap_or_else(|e| e.into_inner()) = lang.to_owned();
+            self.forget_home();
+        }
+    }
+
+    pub fn lang(&self) -> String {
+        self.lang.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn build_http(jar: Arc<CookieStoreMutex>) -> Result<Client> {
@@ -806,6 +824,8 @@ impl DeezerClient {
                     ("api_version", "1.0"),
                     ("api_token", token.as_str()),
                 ])
+                // Les mix n'ont pas de champ de langue : Deezer suit cet en-tête.
+                .header(reqwest::header::ACCEPT_LANGUAGE, self.lang())
                 .json(body)
                 .send()
                 .await
@@ -1723,7 +1743,7 @@ mod tests {
         *c.session.write().await = Some(session(1));
         *c.jwt.lock().unwrap() = Some((1, std::time::Instant::now(), "x".into()));
         assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
-        assert!(matches!(c.playlist_add(3, 5).await, Err(DeezerError::ListenerChanged)));
+        assert!(matches!(c.playlist_add(3, &[5]).await, Err(DeezerError::ListenerChanged)));
         assert!(matches!(c.pipe("X", "mutation X { a }", json!({})).await, Err(DeezerError::ListenerChanged)));
         // Son propre profil, ou personne de connu encore : rien n'est bloqué.
         assert!(c.owned_by(7, 7).is_ok() && c.owned_by(0, 1).is_ok());
@@ -1740,7 +1760,7 @@ mod tests {
         assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
         // Un MP3 aussi reste sur son profil.
         *c.session.write().await = Some(super::Session { sid: Some("x".into()), ..session(1) });
-        assert!(matches!(c.upload_personal_song("a.mp3", vec![1]).await, Err(DeezerError::ListenerChanged)));
+        assert!(matches!(c.upload_personal_song("a.mp3", vec![1], |_, _| {}).await, Err(DeezerError::ListenerChanged)));
         c.set_profile(None);
         assert_eq!(c.asking(), 0);
     }
