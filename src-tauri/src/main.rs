@@ -2097,13 +2097,22 @@ async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<Opti
 #[tauri::command]
 fn open_update() -> Result<(), IpcError> {
     let file = UPDATE_FILE.lock().map(|u| u.clone()).unwrap_or_default();
-    let url = if file.is_empty() { format!("{RELEASES}/latest") } else { file };
+    open_in_browser(&if file.is_empty() { format!("{RELEASES}/latest") } else { file })
+}
+
+/// Invitation au serveur Discord, la même que sur iPhone, sans date de fin (une app installée ne peut pas changer de lien).
+#[tauri::command]
+fn open_discord() -> Result<(), IpcError> {
+    open_in_browser("https://discord.gg/rqD8pPm49Q")
+}
+
+fn open_in_browser(url: &str) -> Result<(), IpcError> {
     #[cfg(windows)]
-    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
     #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(&url).spawn();
+    let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| IpcError::Other(e.to_string()))
 }
 
@@ -2857,7 +2866,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_version, check_update, open_update, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            app_version, check_update, open_update, open_discord, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile

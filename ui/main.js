@@ -70,6 +70,8 @@ const ICONS = {
   gear: ["line", '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'],
   power: ["line", '<path d="M12 2.5v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>'],
   "chevron-right": ["line", '<path d="m9 18 6-6-6-6"/>'],
+  discord: ["solid", '<path d="M20.317 4.3698a19.7913 19.7913 0 0 0 -4.8851 -1.5152 .0741 .0741 0 0 0 -.0785 .0371c-.211 .3753 -.4447 .8648 -.6083 1.2495 -1.8447 -.2762 -3.68 -.2762 -5.4868 0 -.1636 -.3933 -.4058 -.8742 -.6177 -1.2495a.077 .077 0 0 0 -.0785 -.037 19.7363 19.7363 0 0 0 -4.8852 1.515 .0699 .0699 0 0 0 -.0321 .0277C.5334 9.0458 -.319 13.5799 .0992 18.0578a.0824 .0824 0 0 0 .0312 .0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777 .0777 0 0 0 .0842 -.0276c.4616 -.6304 .8731 -1.2952 1.226 -1.9942a.076 .076 0 0 0 -.0416 -.1057c-.6528 -.2476 -1.2743 -.5495 -1.8722 -.8923a.077 .077 0 0 1 -.0076 -.1277c.1258 -.0943 .2517 -.1923 .3718 -.2914a.0743 .0743 0 0 1 .0776 -.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739 .0739 0 0 1 .0785 .0095c.1202 .099 .246 .1981 .3728 .2924a.077 .077 0 0 1 -.0066 .1276 12.2986 12.2986 0 0 1 -1.873 .8914 .0766 .0766 0 0 0 -.0407 .1067c.3604 .698 .7719 1.3628 1.225 1.9932a.076 .076 0 0 0 .0842 .0286c1.961 -.6067 3.9495 -1.5219 6.0023 -3.0294a.077 .077 0 0 0 .0313 -.0552c.5004 -5.177 -.8382 -9.6739 -3.5485 -13.6604a.061 .061 0 0 0 -.0312 -.0286zM8.02 15.3312c-1.1825 0 -2.1569 -1.0857 -2.1569 -2.419 0 -1.3332 .9555 -2.4189 2.157 -2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332 -.9555 2.4189 -2.1569 2.4189zm7.9748 0c-1.1825 0 -2.1569 -1.0857 -2.1569 -2.419 0 -1.3332 .9554 -2.4189 2.1569 -2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332 -.946 2.4189 -2.1568 2.4189Z"/>'],
+  "arrow-out": ["line", '<path d="M7 17 17 7M8.5 7H17v8.5"/>'],
   calendar: ["line", '<rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M3 10h18M8 2.5v4M16 2.5v4"/>'],
   panel: ["line", '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/>'],
   tiles: ["line", '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>'],
@@ -942,7 +944,7 @@ function start() {
   // iPhone ; sinon dans l'app. Avant, dans l'app d'abord, puis « Aussi sur Deezer ? » si elle y avait été envoyée.
   async function resetCover(c) {
     if (!coverOnDeezer(c)) {
-      coverSet(`cover:${itemKey(c)}`, null);
+      await coverSet(`cover:${itemKey(c)}`, null); // avant, sans attendre : l'écran était redessiné avec l'ancienne image
       refreshCardViews();
       toast(tr("Pochette d'origine rétablie dans l'app"));
       return;
@@ -1213,10 +1215,15 @@ function start() {
   // Fenêtre de dialogue ouverte : le reste de la page ne reçoit plus le clavier (Tab passait aux boutons derrière).
   // Renvoie de quoi tout rendre à la fermeture.
   function trapFocus(overlay) {
+    const before = document.activeElement;
     const others = [...document.body.children].filter((el) => el !== overlay && !el.inert);
     others.forEach((el) => { el.inert = true; });
     overlay.tabIndex = -1; // un clic dans la fenêtre y garde le clavier : avant, Échap ne la fermait plus
-    return () => others.forEach((el) => { el.inert = false; });
+    return () => {
+      others.forEach((el) => { el.inert = false; });
+      // Ouverte depuis une autre fenêtre (recadrage d'une pochette) : elle retrouve le clavier. Avant, Échap ne la fermait plus.
+      if (before?.closest("#modal")) before.focus();
+    };
   }
 
   // Fenêtre à titre, avec « Fermer » (et d'autres boutons à sa droite). `stay` : un clic à côté ne la ferme pas.
@@ -2971,6 +2978,7 @@ function start() {
     dragScroll(grid);
     return h("section", { class: "shelf fade-in" }, shelfHead(title, grid), grid);
   }
+  const unfolded = new Set(); // rangées dépliées : elles le restent quand l'accueil se relit (avant, elles se repliaient, la page sautait)
   // Accueil en liste : une section de recommandations en liste, limitée aux 6 premiers éléments (bouton pour voir le reste).
   function listShelf(title, cards, shown = 6) {
     if (!cards.length) return null;
@@ -2981,9 +2989,9 @@ function start() {
       const rest = cards.length - shown;
       more.hidden = rest <= 0;
       more.textContent = all ? tr("Voir moins") : tr("Voir les {0} autre{1}", rest, rest > 1 ? "s" : "");
-      more.onclick = () => fill(!all);
+      more.onclick = () => { if (all) unfolded.delete(title); else unfolded.add(title); fill(!all); };
     };
-    fill(false);
+    fill(unfolded.has(title));
     repairAlbumCovers(cards, (c) => {
       list.querySelectorAll(`.card[data-key="${CSS.escape(itemKey(c))}"] .art img`).forEach((img) => { img.src = c.cover_url; });
     });
@@ -4660,7 +4668,7 @@ function start() {
   // Réécrits à chaque titre : au plus 500 titres autour de celui en cours, dont le premier est à la place `start` de la file.
   function storeQueue(tracks, index, from, name) {
     const start = tracks.length > QUEUE_PIECE ? Math.max(0, index - 100) : 0;
-    try { localStorage.setItem("last_queue", JSON.stringify({ tracks: tracks.slice(start, start + QUEUE_PIECE), index: index - start, start, from, name })); } catch { /* ignoré */ }
+    try { localStorage.setItem("last_queue", JSON.stringify({ tracks: tracks.slice(start, start + QUEUE_PIECE), index: index - start, start, total: tracks.length, from, name })); } catch { /* ignoré */ }
   }
   // File plus longue : gardée aussi en entier, dans la base du moteur web (`localStorage` est limité à 5 Mo), et seulement
   // quand elle change. Avant, le reste était perdu : reprise, une playlist de milliers de titres s'arrêtait au bout de 400.
@@ -4722,7 +4730,8 @@ function start() {
     setPlayIcon(false);
     syncProgress();
     renderQueue();
-    if (q.start > 0 || (q.start === 0 && q.tracks.length === QUEUE_PIECE)) widenLastSession(q, pendingRestore);
+    // `total` : une file de 500 titres pile est déjà entière. Avant, une ancienne plus longue, encore dans la base, la remplaçait.
+    if (q.start > 0 || (q.start === 0 && q.tracks.length === QUEUE_PIECE && q.total !== QUEUE_PIECE)) widenLastSession(q, pendingRestore);
   }
   // Le reste de la file reprise, lu sans retarder l'ouverture. File gardée différente (app fermée entre les deux écritures) :
   // le morceau reste.
@@ -4786,7 +4795,8 @@ function start() {
     const r = pendingRestore;
     if (!r) return; // 2e appui pendant cette attente
     pendingRestore = null;
-    const index = Math.min(r.tracks.length - 1, Math.max(0, r.index + step));
+    // « Suivant » au bout de la file répétée : le premier titre. Avant, le dernier était relancé.
+    const index = repeat === "all" && r.index + step >= r.tracks.length ? 0 : Math.min(r.tracks.length - 1, Math.max(0, r.index + step));
     // Saut traité une fois le titre chargé.
     // Refusée (pas de réseau…) : la dernière écoute reste reprenable. Avant, elle était oubliée et l'appui suivant sur
     // lecture ne faisait plus rien.
@@ -5335,7 +5345,7 @@ function start() {
       tr("Système : {0} ({1})", d.os, d.arch),
       tr("Moteur web : {0}", d.webview),
       tr("Sortie audio : {0}", d.audio_out || tr("aucune ouverte")),
-      tr("Lecture : {0}{1}", d.playback, d.track ? ` · ${d.track}` : ""),
+      tr("Lecture : {0}{1}", tr(d.playback), d.track ? ` · ${d.track}` : ""),
       tr("Source : {0}", d.flow ? tr("Flow (file continue)") : d.queue_len ? tr("file d'attente, titre {0} sur {1}", d.position, d.queue_len) : tr("aucune")),
       tr("Application lancée depuis : {0}", fmtUptime(d.uptime_s)),
       tr("Connexion : {0} · réseau : {1}", plan, navigator.onLine ? tr("en ligne") : tr("hors ligne")),
@@ -5360,7 +5370,7 @@ function start() {
           row(tr("Système"), d.os.replace(/^Microsoft /, "")),
           row(tr("Moteur web"), d.webview),
           row(tr("Sortie audio"), d.audio_out || tr("aucune ouverte")),
-          row(tr("Lecture"), d.playback),
+          row(tr("Lecture"), tr(d.playback)),
           row("Source", d.flow ? "Flow" : d.queue_len ? tr("File d'attente, {0} sur {1}", d.position, d.queue_len) : tr("aucune")),
           row(tr("Lancée depuis"), fmtUptime(d.uptime_s)),
           row("Incidents", d.errors.length ? String(d.errors.length) : tr("Aucun"))),
@@ -5922,6 +5932,9 @@ function start() {
       h("h3", {}, tr("Mise à jour disponible")),
       h("p", { class: "update-ver" }, `${appVersion} → ${version}`),
       notes ? h("div", { class: "update-notes", tabindex: "0" }, noteLines(notes).map((l) => h("p", { class: l.kind }, l.text))) : null,
+      // Comme sur iPhone : en anglais pour tous, comme les nouveautés. La fenêtre reste ouverte, la mise à jour est encore là au retour.
+      h("button", { type: "button", class: "update-discord", onclick: () => invoke("open_discord").catch(err) },
+        iconEl("discord"), h("span", {}, h("b", {}, "Join our Discord"), h("small", {}, "Feel free to drop by!")), iconEl("arrow-out")),
       h("div", { class: "modal-actions" },
         h("button", { type: "button", class: "btn glass", onclick: close }, tr("Plus tard")),
         h("button", { type: "button", class: "btn primary", onclick: () => { close(); invoke("open_update").catch(err); } }, tr("Mettre à jour"))));

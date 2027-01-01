@@ -985,7 +985,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .mm-artist:hover { background: rgba(255, 255, 255, .06); }
 .mm-artist img { width: 110px; height: 110px; border-radius: 50%; object-fit: cover; background: var(--glass); }
 .mm-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.mm-fan { display: inline-flex; align-items: center; gap: 13px; min-width: 300px; text-align: left; transition: background .2s var(--ease); }
+.mm-fan { display: inline-flex; align-items: center; gap: 13px; min-width: 300px; max-width: 100%; text-align: left; transition: background .2s var(--ease); }
 .mm-fan:hover { background: rgba(255, 255, 255, .13); }
 .mm-fan img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; }
 .mm-tracks { display: flex; flex-direction: column; gap: 5px; }
@@ -1024,11 +1024,14 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .yy-top { display: flex; flex-wrap: wrap; align-items: center; gap: 21px; background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); padding: 13px; margin-bottom: 13px; }
 .yy-top-face { width: 84px; height: 84px; border-radius: 50%; object-fit: cover; }
 .yy-top-name { font-size: 22px; font-weight: 700; }
-.yy-top-parts { display: flex; gap: 21px; margin-left: auto; }
-.yy-part { display: flex; align-items: center; gap: 8px; }
+.yy-top-parts { display: flex; flex-wrap: wrap; gap: 13px 21px; margin-left: auto; min-width: 0; }
+.yy-part { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .yy-part img { width: 48px; height: 48px; border-radius: 4px; object-fit: cover; }
 .yy-moments { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 13px; }
 .yy-moment { display: flex; gap: 13px; align-items: center; background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); padding: 13px; }
+/* `min-width: 0` : le texte tient dans la carte. Avant, un nom long en sortait ; une phrase de Deezer passe à la ligne. */
+.yy-top-text, .yy-part > div, .yy-moment > div { min-width: 0; }
+.yy-moment .mm-name { white-space: normal; overflow-wrap: anywhere; }
 .yy-moment img { width: 64px; height: 64px; border-radius: 4px; object-fit: cover; flex: none; }
 .yy-accent { color: var(--accent-text); }
 .yy-top-genre { font-weight: 600; margin: 0 0 5px; }
@@ -1234,6 +1237,13 @@ html:not(.flow-on) :is(#fdislike, #fflow) { display: none; }
 .update-notes p { margin: 0 0 8px; font-weight: 600; }
 .update-notes .title { color: var(--accent-text); }
 .update-notes .bullet { position: relative; padding-left: 13px; font-weight: 400; }
+.update-box .modal-actions .btn { flex: 1; justify-content: center; text-align: center; }
+.update-discord { display: flex; align-items: center; gap: 13px; padding: 8px 13px; border-radius: 8px; text-align: left; background: #5865f2; color: #fff; transition: background .2s; } /* violet-bleu de Discord */
+.update-discord:hover { background: #4752c4; }
+.update-discord > span:nth-child(2) { flex: 1; }
+.update-discord small { display: block; font-size: 12px; }
+.update-discord [data-icon="discord"] { font-size: 26px; }
+.update-discord [data-icon="arrow-out"] { font-size: 16px; }
 .update-notes .bullet::before { content: "•"; position: absolute; left: 2px; color: var(--accent-text); }
 /* Titres sélectionnés */
 .upload, .pick-bar { display: flex; align-items: center; gap: var(--f3); max-width: 100%; padding: var(--f3) var(--f4); border-radius: 8px; border: 1px solid var(--line);
