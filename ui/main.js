@@ -70,6 +70,7 @@ const ICONS = {
   gear: ["line", '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'],
   power: ["line", '<path d="M12 2.5v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>'],
   "chevron-right": ["line", '<path d="m9 18 6-6-6-6"/>'],
+  calendar: ["line", '<rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M3 10h18M8 2.5v4M16 2.5v4"/>'],
   panel: ["line", '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/>'],
   tiles: ["line", '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>'],
   image: ["line", '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.8"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>'],
@@ -1100,13 +1101,29 @@ function start() {
     pinsChecking = false;
     if (due && reached) pinsCheckedAt = Date.now();
   }
+  // Accueil déjà affiché, puis relu (titre écouté, pochette changée…) : les images déjà là resservent, sans le fondu d'arrivée.
+  // Avant, toutes les rangées disparaissaient et réapparaissaient à chaque fois.
+  function swapShelves(host, nodes) {
+    if (host.querySelector(".shelf")) {
+      // Sauf celles qui n'ont pas pu se charger (réseau coupé) : recréées, elles sont redemandées.
+      const shown = [...host.querySelectorAll("img")].filter((x) => !x.complete || x.naturalWidth);
+      for (const node of nodes) {
+        node.classList.remove("fade-in");
+        for (const img of node.querySelectorAll("img")) {
+          const i = shown.findIndex((x) => x.src === img.src);
+          if (i >= 0) img.replaceWith(shown.splice(i, 1)[0]);
+        }
+      }
+    }
+    host.replaceChildren(...nodes);
+  }
   function renderHomeItems() {
     const host = document.getElementById("home-items");
     if (!host) return;
     // Podcast épinglé, option éteinte : pas affiché (gardé pour quand elle sera rallumée).
     const items = podcastsOn ? homeItems : homeItems.filter((c) => c.kind !== "podcast" && c.kind !== "podcasts");
-    host.replaceChildren(items.length ? shelf("", items, `home-row ${{ list: "as-list", grid: "as-grid", tiles: "as-tiles" }[layoutOf("home")]}`, true)
-      : h("p", { class: "empty" }, tr("Clic droit sur une playlist, un album ou un artiste de la Bibliothèque pour l'ajouter ici.")));
+    swapShelves(host, [items.length ? shelf("", items, `home-row ${{ list: "as-list", grid: "as-grid", tiles: "as-tiles" }[layoutOf("home")]}`, true)
+      : h("p", { class: "empty" }, tr("Clic droit sur une playlist, un album ou un artiste de la Bibliothèque pour l'ajouter ici."))]);
   }
 
   // Menu contextuel (clic droit, touche Menu ou Maj+F10), et ses sous-menus ouverts à côté.
@@ -2979,7 +2996,7 @@ function start() {
     // Rangées redessinées (carte épinglée, rangée masquée…) : chacune reste où on l'avait fait défiler.
     const rows = () => [...host.querySelectorAll(".shelf")].map((s) => [s.querySelector("h2")?.textContent, s.querySelector(".row, .mix-grid")]);
     const at = new Map(rows().map(([name, row]) => [name, row?.scrollLeft]));
-    host.replaceChildren(...recoShelves(recoSections));
+    swapShelves(host, recoShelves(recoSections));
     for (const [name, row] of rows()) if (row && at.get(name)) row.scrollLeft = at.get(name);
   }
   async function loadReco(token) {
@@ -3038,8 +3055,7 @@ function start() {
     }
     const name = MONTH_NAMES[rm - 1];
     host.replaceChildren(h("button", { class: "recap fade-in", onclick: () => { store("stats_period", "month"); go("library", { tab: "month" }); } },
-      h("span", { class: "recap-ic" }, iconEl("chart")),
-      h("span", { class: "recap-txt" }, h("b", {}, tr("{0}, c'est bouclé !", name.charAt(0).toUpperCase() + name.slice(1))), h("small", {}, tr("Viens voir ce que tu as le plus écouté")))));
+      iconEl("calendar"), tr([4, 8, 10].includes(rm) ? "Ton mois d'{0}" : "Ton mois de {0}", name), iconEl("chevron-right"))); // avril, août, octobre
   }
   async function home(root, _p, token) {
     root.append(h("h1", { class: "page-title" }, tr("Accueil")), h("div", { id: "recap" }), h("div", { id: "home-items" }), h("div", { id: "reco" }));
@@ -3865,6 +3881,15 @@ function start() {
     const diff = s.previous_minutes ? Math.round((s.minutes - s.previous_minutes) / s.previous_minutes * 100) : null;
     const tile = (value, label, note) => h("div", { class: "mm-tile" }, h("div", { class: "mm-value" }, value), h("div", { class: "mm-label" }, label), note ? h("div", { class: "mm-note" }, note) : null);
     const maxGenre = Math.max(1, ...s.top_genres.map((g) => g.minutes));
+    const artist = (a, title, note) => h("button", { class: "mm-artist", onclick: () => go("collection", { kind: "artist", id: a.id }) },
+      h("img", { src: a.picture_url ?? FALLBACK_COVER, alt: "" }), h("div", { class: "mm-name" }, title), h("div", { class: "mm-sub" }, note));
+    const artists = h("div", { class: "mm-artists" }), moreArtists = h("button", { class: "btn glass hs-more", hidden: s.top_artists.length <= 5 });
+    const showArtists = (all) => {
+      artists.replaceChildren(...s.top_artists.slice(0, all ? undefined : 5).map((a, i) => artist(a, `${i + 1}. ${a.name}`, fmtMinutes(a.minutes))));
+      moreArtists.textContent = all ? tr("Voir moins") : tr("Voir plus");
+      moreArtists.onclick = () => showArtists(!all);
+    };
+    showArtists(false);
     body.replaceChildren(h("div", { class: "mm fade-in" },
       h("div", { class: "mm-head" },
         h("button", { class: "icon-btn", "aria-label": tr("Mois précédent"), disabled: !older, onclick: older ? open(older) : null }, "‹"),
@@ -3878,12 +3903,14 @@ function start() {
         tile(s.tracks.toLocaleString(LOCALE), tr("titres différents"), s.discovered ? tr("dont {0} découverts", s.discovered) : null),
         tile(s.artists.toLocaleString(LOCALE), tr("artistes"))),
       s.period ? h("p", { class: "mm-period" }, tr("Tu écoutes surtout {0}.", PERIODS[s.period] ?? s.period)) : null,
-      s.top_artists.length ? h("section", { class: "shelf" }, h("h2", {}, tr("Tes artistes du mois")),
-        h("div", { class: "mm-artists" }, s.top_artists.map((a, i) =>
-          h("button", { class: "mm-artist", onclick: () => go("collection", { kind: "artist", id: a.id }) },
-            h("img", { src: a.picture_url ?? FALLBACK_COVER, alt: "" }),
-            h("div", { class: "mm-name" }, `${i + 1}. ${a.name}`),
-            h("div", { class: "mm-sub" }, fmtMinutes(a.minutes)))))) : null,
+      s.top_artists.length ? h("section", { class: "shelf" }, h("h2", {}, tr("Tes artistes du mois")), artists, moreArtists) : null,
+      s.fan ? h("section", { class: "shelf" }, h("h2", {}, tr("Ton rang de fan")),
+        h("button", { class: "mm-tile mm-fan", onclick: () => go("collection", { kind: "artist", id: s.fan.id }) },
+          h("img", { src: s.fan.picture_url ?? FALLBACK_COVER, alt: "" }),
+          h("div", { class: "mm-text" }, h("div", { class: "mm-name" }, s.fan.name), h("div", { class: "mm-sub" }, tr("N° {0} sur {1} fans", fmtCount(s.fan.rank), fmtCount(s.fan.fans)))))) : null,
+      s.new_artists.length ? h("section", { class: "shelf" }, h("h2", {}, tr("Tes découvertes du mois")),
+        h("div", { class: "mm-artists" }, s.new_artists.map((a) =>
+          artist(a, a.name, `${new Date(a.date).toLocaleDateString(LOCALE, { day: "numeric", month: "short", timeZone: "UTC" })} · ${fmtMinutes(a.minutes)}`)))) : null,
       s.top_tracks.length ? h("section", { class: "shelf" }, h("h2", {}, tr("Tes titres du mois")),
         h("div", { class: "mm-tracks" }, s.top_tracks.map((t, i) =>
           h("button", { class: "mm-track", disabled: !t.album_id, onclick: () => go("collection", { kind: "album", id: t.album_id }) },

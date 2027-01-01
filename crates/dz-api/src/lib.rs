@@ -32,7 +32,7 @@ pub use serde_json;
 mod history;
 pub use history::{ExportState, History, HistoryLink, HistoryStats, HistoryTop};
 mod stats;
-pub use stats::{MonthStats, RecentListen, StatArtist, StatGenre, StatTrack, YearFigure, YearItem, YearStats, YearTopArtist};
+pub use stats::{MonthStats, RecentListen, StatArtist, StatFan, StatGenre, StatNewArtist, StatTrack, YearFigure, YearItem, YearStats, YearTopArtist};
 pub use genius::LyricsQuery;
 pub use catalog::{drain_notes, Card, Collection, LyricLine, Lyrics, PageView, SearchResults, Section};
 

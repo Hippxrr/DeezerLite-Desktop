@@ -980,11 +980,14 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .mm-note, .mm-sub { color: var(--muted); font-size: 13px; }
 .mm-note { margin-top: 5px; }
 .mm-period { color: var(--muted); margin: 13px 0 0; }
-.mm-artists { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 13px; }
+.mm-artists { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 13px; }
 .mm-artist { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 5px; border-radius: var(--radius); text-align: center; transition: background .2s var(--ease); }
 .mm-artist:hover { background: rgba(255, 255, 255, .06); }
 .mm-artist img { width: 110px; height: 110px; border-radius: 50%; object-fit: cover; background: var(--glass); }
 .mm-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.mm-fan { display: inline-flex; align-items: center; gap: 13px; min-width: 300px; text-align: left; transition: background .2s var(--ease); }
+.mm-fan:hover { background: rgba(255, 255, 255, .13); }
+.mm-fan img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; }
 .mm-tracks { display: flex; flex-direction: column; gap: 5px; }
 .mm-track { display: flex; align-items: center; gap: 13px; padding: 8px 8px; border-radius: 6px; text-align: left; transition: background .2s var(--ease); }
 .mm-track:hover { background: rgba(255, 255, 255, .06); }
@@ -1291,10 +1294,10 @@ html:not(.flow-on) :is(#fdislike, #fflow) { display: none; }
 .cr-block h4 { margin: 0 0 var(--f2); color: var(--muted); font-size: 12px; font-weight: 500; }
 .cr-block p { margin: 0; font-weight: 500; -webkit-user-select: text; user-select: text; }
 /* Récap du mois, annoncé sur l'accueil */
-.recap { display: inline-flex; align-items: center; gap: var(--f4); margin: 0 0 var(--f5); padding: var(--f3) var(--f5) var(--f3) var(--f3); border-radius: 8px; text-align: left; background: var(--glass); border: 1px solid var(--line); transition: background .2s; }
+.recap { display: inline-flex; align-items: center; gap: var(--f3); margin: 0 0 var(--f5); padding: var(--f3) var(--f4); border-radius: 8px; font-weight: 600; background: var(--glass); border: 1px solid var(--line); transition: background .2s; }
 .recap:hover { background: rgba(255, 255, 255, .13); }
-.recap-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--on); font-size: 17px; }
-.recap-txt small { display: block; color: var(--muted); font-size: 12px; }
+.recap [data-icon="calendar"] { color: var(--accent); font-size: 18px; }
+.recap [data-icon="chevron-right"] { color: var(--muted); font-size: 14px; }
 /* Divers */
 .more-tracks { margin: var(--f3) 0 0 var(--f3); }
 .artist-link { padding: 0; font: inherit; color: inherit; }
