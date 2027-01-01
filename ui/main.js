@@ -2719,7 +2719,6 @@ function start() {
     const mix = isEpisode(t) ? undefined : () => invoke("follow_with_mix", { id: t.id }).catch(() => {});
     return resumeEpisodes([t]).then(() => askPlay("play_queue", { tracks: [t], index: 0 }, mix, null, mix ? `Mix · ${t.title}` : null));
   };
-  const shuffled = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; };
 
   // ------------------------------------------------------------ navigation
   // Où en est l'utilisateur (vue, paramètres, défilement) : sauvegardé pour la réouverture de la fenêtre.
@@ -4282,7 +4281,12 @@ function start() {
             })() : [["album", "playlist"].includes(c.kind) && c.id > 0 ? linkButton(`https://www.deezer.com/${c.kind}/${c.id}`)
               : c.kind === "loved" && sessionInfo?.loved_playlist_id ? linkButton(`https://www.deezer.com/playlist/${sessionInfo.loved_playlist_id}`) : null]),
             c.kind === "mp3" ? h("button", { class: "btn glass", onclick: importMp3 }, tr("＋  Importer un MP3")) : null,
-            c.tracks.length ? shuffleButton(() => play(shuffled(c.tracks), 0, playFrom(c))) : null) : null)),
+            c.tracks.length ? shuffleButton(() => {
+              // Mode aléatoire allumé, comme sur iPhone. Avant, la liste était mélangée à part : le bouton du lecteur restait éteint,
+              // et le couper ne rendait pas l'ordre de la page.
+              if (!shuffle) toggleShuffle();
+              play(c.tracks, Math.floor(Math.random() * c.tracks.length), playFrom(c));
+            }) : null) : null)),
       c.tracks.length > 1 ? h("div", { class: "sortbar" }, wrap, wayBtn,
         h("button", { class: "sort-btn", onclick: () => pick.start() }, iconEl("check-circle", "way-ic"), h("span", {}, tr("Sélectionner"))), filterBox) : null,
       listHost,
