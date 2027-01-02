@@ -1036,7 +1036,6 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .yy-accent { color: var(--accent-text); }
 .yy-top-genre { font-weight: 600; margin: 0 0 5px; }
 .mm-genres { display: flex; flex-direction: column; gap: 13px; }
-.mm .set-actions { flex-direction: row; margin-top: 34px; }
 .mm-head .icon-btn { font-size: 28px; }
 #view .btn.glass { background: rgba(255, 255, 255, .1); } #view .btn.glass:hover { background: rgba(255, 255, 255, .16); }
 .mm-genre-row { display: flex; justify-content: space-between; margin-bottom: 5px; font-weight: 500; }

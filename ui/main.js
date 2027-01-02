@@ -338,6 +338,24 @@ function start() {
     try { localStorage.setItem("account_ids", JSON.stringify([...new Set([...known, ...ids])])); } catch { /* ignoré */ }
   }
 
+  // Qualités permises par l'abonnement, puis celle choisie (ou la meilleure permise).
+  function applyRights(info) {
+    rights = { lossless: !!info.lossless, hq: !!info.hq };
+    let saved = null;
+    try { saved = localStorage.getItem("quality"); } catch { /* stockage indisponible */ }
+    const q = QUALITIES.find((x) => x.id === saved);
+    setQuality(q && allowed(q) ? q.id : bestAllowed(), false);
+  }
+  // Session relue, app déjà affichée. Avant, un nouvel abonnement n'était pris en compte qu'au lancement suivant.
+  function refreshSession(info) {
+    // Profil retiré du compte : Deezer a ouvert le titulaire. Les positions d'épisodes affichées deviennent les siennes.
+    const other = sessionInfo?.user_id !== info.user_id;
+    if (other) saveEpisodeProgress();
+    sessionInfo = info; sessionCheck = "";
+    if (other) { loadEpisodeProgress(); syncEpisodes(); }
+    if (rights.lossless !== !!info.lossless || rights.hq !== !!info.hq) applyRights(info);
+  }
+
   function showApp(info) {
     noteAccount([info.user_id]);
     // Autre compte qu'avant (session expirée, puis nouvelle connexion) : rien de l'ancien compte ne reste.
@@ -355,13 +373,10 @@ function start() {
     loadLiked();
     myPlaylists().catch(() => {}); // préchargées : « Ajouter à une playlist » s'ouvre sans attendre (raté : redemandées à l'ouverture)
     loadProfiles();
-    rights = { lossless: !!info.lossless, hq: !!info.hq };
-    let saved = null;
-    try { saved = localStorage.getItem("quality"); } catch { /* stockage indisponible */ }
-    const q = QUALITIES.find((x) => x.id === saved);
-    setQuality(q && allowed(q) ? q.id : bestAllowed(), false);
+    applyRights(info);
     syncModes();
     invoke("set_podcasts", { on: podcastsOn }).catch(() => {}); // option éteinte : aucun podcast demandé à Deezer
+    syncEpisodes();
     tellRecent();
     applyCrossfade(crossfade, false);
     applyBoost(boostDb, false);
@@ -484,6 +499,7 @@ function start() {
       profileGen++;
       loadEpisodeProgress();
       saveProfileId(p.id);
+      syncEpisodes();
       profiles = await invoke("profiles").catch(() => profiles);
       paintUser();
       // Tout ce qui venait du profil d'avant est rechargé : titres aimés, playlists, recommandations, vue affichée.
@@ -1341,6 +1357,7 @@ function start() {
   // La barre latérale les montre : relues peu après (création, suppression, nouvelle pochette), si rien ne l'a déjà fait.
   // La liste connue reste affichée en attendant, et si Deezer ne répond pas. `all` : autre compte ou profil, rien n'est gardé.
   const forgetPlaylists = (all = false) => {
+    forgetPlaylistPages();
     if (all) playlistsCache = null;
     playlistsAt = 0; listGen++;
     clearTimeout(sideTimer);
@@ -1388,17 +1405,25 @@ function start() {
   // Où en est chaque épisode (ms) ; -1 : écouté jusqu'au bout. Écrit au plus toutes les 10 s pendant l'écoute.
   // Propre à chaque profil (comme sur iPhone) : lue à l'ouverture de la session et à chaque changement de profil.
   let episodeProgress = {}, episodeKey = null;
+  // Pour chaque position : `[quand (s), envoyée à Deezer]` (voir `syncEpisodes`). Sans position ici : remise à « non écouté »,
+  // à effacer aussi chez Deezer.
+  let episodeSync = {};
+  const syncKey = () => episodeKey.replace(":", "_sync:");
   function loadEpisodeProgress() {
     episodeKey = `episode_progress:${sessionInfo?.user_id ?? 0}`;
     try { episodeProgress = JSON.parse(localStorage.getItem(episodeKey) || "{}") || {}; } catch { episodeProgress = {}; }
+    try { episodeSync = JSON.parse(localStorage.getItem(syncKey()) || "{}") || {}; } catch { episodeSync = {}; }
   }
   let progressSavedAt = 0;
   const saveEpisodeProgress = () => {
     progressSavedAt = Date.now();
     if (!episodeKey) return; // pas encore de session : rien à garder
     // shortcut: jamais élagué (quelques octets par épisode écouté), à limiter si la liste devient grosse.
-    try { localStorage.setItem(episodeKey, JSON.stringify(episodeProgress)); } catch { /* ignoré */ }
+    try { localStorage.setItem(episodeKey, JSON.stringify(episodeProgress)); localStorage.setItem(syncKey(), JSON.stringify(episodeSync)); } catch { /* ignoré */ }
   };
+  // Position changée ici. Toujours après la dernière connue, datée par Deezer : sinon, avec une horloge un peu en retard sur la
+  // sienne, notre ancienne position revenait.
+  const touchEpisode = (id) => { episodeSync[id] = [Math.max(Math.floor(Date.now() / 1000), (episodeSync[id]?.[0] ?? 0) + 1), false]; };
   window.addEventListener("pagehide", saveEpisodeProgress);
   const episodeShown = new Map(); // épisodes affichés dans une page de podcast (pour remettre à jour leur ligne)
   function episodeState(t) {
@@ -1421,7 +1446,7 @@ function start() {
   const episodePos = (t) => (episodeAt && episodeAt.id === t.id ? episodeAt.ms + (episodeAt.playing ? performance.now() - episodeAt.at : 0) : 0);
   // Position d'un épisode (changement de titre, pause, arrêt, et régulièrement pendant l'écoute).
   function noteEpisode(t, ms, force = false) {
-    if (!isEpisode(t) || pendingRestore) return;
+    if (!isEpisode(t) || pendingRestore || episodeWait === t.id) return;
     const total = (t.duration_s || 0) * 1000;
     const done = total > 0 && ms >= total - 30000;
     // Quitté dans ses 10 premières secondes : l'avancée gardée ne bouge pas (épisode fini relancé puis quitté aussitôt :
@@ -1435,7 +1460,10 @@ function start() {
     if (episodeProgress[t.id] === value) return;
     delete episodeProgress[t.id]; // remis à la fin : l'ordre des clés est celui de la dernière écoute (« En cours »)
     episodeProgress[t.id] = value;
+    touchEpisode(t.id);
     if (force || done || Date.now() - progressSavedAt > 10000) { saveEpisodeProgress(); paintEpisode(t.id); }
+    // Envoyée à la pause et au changement d'épisode ; pendant l'écoute, une fois par minute : l'app peut être quittée sans pause.
+    if (force || done || Date.now() - episodesSyncedAt > 60000) syncEpisodes();
   }
   // Épisode en cours marqué à la main : sa position n'est plus notée avant `until` (écouté : jusqu'à ce qu'on le quitte ;
   // non écouté : 10 s de plus). Avant, la position reçue juste après annulait le choix.
@@ -1444,9 +1472,11 @@ function start() {
     if (current?.id === t.id) episodeMarked = { id: t.id, at: episodePos(t), until: played ? Infinity : episodePos(t) + 10000 };
     delete episodeProgress[t.id];
     if (played) episodeProgress[t.id] = -1;
+    touchEpisode(t.id);
     if (current?.id !== t.id) resumeEpisodes([t]); // déjà dans la file : il ne reprendra pas à son ancienne position
     saveEpisodeProgress();
     paintEpisode(t.id);
+    syncEpisodes();
   }
   // Épisodes lancés : chacun reprend là où il en était (à partir de 10 s), les autres depuis le début. Attendu avant la
   // lecture : le lecteur doit connaître la position avant d'ouvrir l'épisode.
@@ -1454,6 +1484,80 @@ function start() {
     const positions = tracks.filter(isEpisode).map((t) => [t.id, (episodeProgress[t.id] ?? 0) >= 10000 ? episodeProgress[t.id] : 0]);
     return positions.length ? invoke("resume_at", { positions }).catch(() => {}) : Promise.resolve();
   }
+
+  // Positions partagées par le compte Deezer (iPhone, PC, Mac, apps Deezer) : les nôtres partent, les plus récentes reviennent.
+  // Jamais attendu par une action ; sans réseau, tout part à la prochaine occasion.
+  let episodesSyncedAt = 0, episodesSyncing = false, episodesAgain = false;
+  // Épisode qui vient de (re)partir : sa position n'est pas notée avant la réponse de Deezer, et une plus récente, d'un autre
+  // appareil, est prise même en lecture. Avant, relancé après une écoute ailleurs, il effaçait cette position plus avancée.
+  let episodeLive = null, episodeWait = null;
+  function episodeStarts() {
+    episodeLive = current.id;
+    if (episodeMarked?.far) episodeMarked = null; // marqué sur un autre appareil, mais réécouté ici
+    if (!podcastsOn || !episodeKey || (!episodesSyncing && Date.now() - episodesSyncedAt < 3000)) return;
+    episodeWait = current.id;
+    if (!episodesSyncing) syncEpisodes();
+  }
+  async function syncEpisodes() {
+    if (!podcastsOn || !episodeKey) return;
+    if (episodesSyncing) { episodesAgain = true; return; }
+    episodesSyncing = true; episodesSyncedAt = Date.now();
+    const key = episodeKey;
+    const asked = new Map(Object.keys({ ...episodeProgress, ...episodeSync }).map((k) => [Number(k),
+      { id: Number(k), ms: episodeProgress[k] ?? 0, at: episodeSync[k]?.[0] ?? 0, sent: episodeSync[k]?.[1] ?? false }]));
+    try {
+      // Le profil à qui sont ces positions, pas celui de la session : Rust refuse si ce n'est plus le même.
+      const changes = await invoke("sync_episodes", { user: Number(key.split(":")[1]), marks: [...asked.values()] });
+      if (key === episodeKey && changes.length) applyEpisodes(changes, asked);
+    } catch { /* la prochaine fois */ }
+    if (episodeWait) {
+      const id = episodeWait; episodeWait = null;
+      if (current?.id === id) noteEpisode(current, episodePos(current), !anchor?.playing);
+    }
+    episodesSyncing = false;
+    if (episodesAgain) { episodesAgain = false; syncEpisodes(); }
+  }
+  function applyEpisodes(changes, asked) {
+    const moved = [];
+    for (const { id, ms, at, sent } of changes) {
+      const was = asked.get(id) ?? { ms: 0, at: 0 }, ours = was.ms === ms;
+      // Changée ici pendant l'échange : elle reste, et partira après celle de Deezer.
+      if ((episodeProgress[id] ?? 0) !== was.ms || (episodeSync[id]?.[0] ?? 0) !== was.at) {
+        if (episodeSync[id]) episodeSync[id][0] = Math.max(episodeSync[id][0], at + 1);
+        continue;
+      }
+      const here = current?.id === id;
+      // En train d'être écouté ici : c'est cette écoute qui compte. Datée après celle reçue : avant, avec une horloge en retard
+      // de 30 s, la pause ramenait à la position de l'autre appareil.
+      if (!ours && here && anchor?.playing && episodeWait !== id) {
+        if (episodeProgress[id] && episodeMarked?.id !== id) episodeSync[id] = [at + 1, false];
+        continue;
+      }
+      if (ms) { episodeProgress[id] = ms; episodeSync[id] = [at, sent]; } else { delete episodeProgress[id]; delete episodeSync[id]; }
+      if (ours) continue;
+      moved.push(id);
+      // Dernière écoute gardée pour la relance : à cette position aussi, même si l'app est fermée avant la lecture.
+      try { if (ms >= 10000 && JSON.parse(localStorage.getItem("last_pos"))?.id === id) localStorage.setItem("last_pos", JSON.stringify({ id, ms })); } catch { /* ignoré */ }
+      // En pause ici, écouté ailleurs depuis : lecture reprendra à la nouvelle position. Sinon, l'ancienne l'aurait remplacée.
+      if (here && ms >= 10000) {
+        if (anchor) seekTo(ms);
+        episodeAt = { id, ms, playing: !!anchor?.playing, at: performance.now() };
+        episodeMarked = null; // fini ailleurs puis réécouté : avant, la suite de l'écoute ici n'était plus notée
+      } else if (here && !anchor?.playing) episodeMarked = { id, at: episodePos(current), until: ms < 0 ? Infinity : episodePos(current) + 10000, far: true };
+    }
+    if (moved.length) {
+      // « En cours » suit l'ordre des dernières écoutes, tous appareils confondus.
+      const when = ([k]) => episodeSync[k]?.[0] ?? 0;
+      episodeProgress = Object.fromEntries(Object.entries(episodeProgress).sort((a, b) => when(a) - when(b)));
+      resumeEpisodes(moved.filter((id) => id !== current?.id || !anchor).map((id) => ({ id }))); // ceux déjà dans la file
+      moved.forEach(paintEpisode);
+      const top = stack[stack.length - 1];
+      if (top?.view === "podcasts") redraw(top.view, top.params);
+    }
+    saveEpisodeProgress();
+  }
+  // Retour dans la fenêtre : un épisode a pu être écouté ailleurs entre-temps.
+  window.addEventListener("focus", () => { if (Date.now() - episodesSyncedAt > 60000) syncEpisodes(); });
 
   // `playFrom` : « Lire à partir de », seulement dans une liste de plusieurs titres (album, playlist…).
   async function newPlaylist(trackIds) {
@@ -1480,6 +1584,7 @@ function start() {
         done?.();
         try {
           const added = await invoke("playlist_add", { playlistId: p.id, trackIds: ids }); // sans ceux qui y étaient déjà
+          forgetPlaylistPages();
           toast(added > 1 ? tr("{0} titres ajoutés à « {1} »", added, p.title) : tr("Ajouté à « {0} »", p.title));
           // Sa page est ouverte : relue. Avant, le titre y manquait jusqu'à la visite suivante.
           const top = stack[stack.length - 1];
@@ -2738,7 +2843,9 @@ function start() {
   // réaffichée telle quelle au lieu d'être redemandée à Deezer (avant : un délai, puis tout en haut de la page).
   let viaBack = false;
   const backCache = new Map();
-  const backKey = (p) => `${p.kind}:${p.id ?? ""}:${p.key ?? ""}`;
+  const backKey = (p) => `${profileGen}:${p.kind}:${p.id ?? ""}:${p.key ?? ""}`;
+  // Playlist modifiée hors de sa page (titres ajoutés, nom, pochette) : sa page gardée n'est plus à jour.
+  const forgetPlaylistPages = () => { for (const k of backCache.keys()) if (k.includes(":playlist:")) backCache.delete(k); };
 
   function go(view, params = {}, push = true) {
     const fromBack = viaBack;
@@ -2760,7 +2867,7 @@ function start() {
       h("div", { class: "skel-head" }, h("i"), h("div", {}, h("i"), h("i"))), ...Array.from({ length: 6 }, () => h("div", { class: "skel-row" }, h("i"), h("i"))))] : []));
     root.scrollTop = 0;
     const r = { home, search, library, collection, page, settings, podcast, podcasts }[entry.view];
-    Promise.resolve().then(() => r(root, entry.params, token, fromBack))
+    Promise.resolve().then(() => r(root, entry.params, token, fromBack, want))
       // Sans animation (le défilement doux de la page partait du haut).
       .then((rest) => {
         if (!want || !alive(token)) return;
@@ -3358,6 +3465,7 @@ function start() {
   async function podcasts(root, p, token) {
     const body = h("div", {});
     root.replaceChildren(h("h1", { class: "page-title" }, "Podcasts"), body);
+    if (Date.now() - episodesSyncedAt > 5000) syncEpisodes(); // la page s'affiche sans l'attendre, et se redessine si une position arrive
     return podcastsTab(body, token);
   }
   // Fiches d'épisodes déjà reçues : une demande chacune à Deezer, jusqu'à 20 à chaque visite de la page avant.
@@ -3380,45 +3488,60 @@ function start() {
           h("div", { class: "grid" + (layoutOf("library") === "list" ? " as-list" : "") }, mine.map((x) => card(x))))].filter(Boolean));
   }
 
+  let libKept = { gen: -1 }; // albums et artistes de la Bibliothèque, tels que reçus
   async function library(root, p, token) {
     const tabs = { playlists: "Playlists", albums: "Albums", artists: tr("Artistes"), month: "Stats" };
     const tab = tabs[p.tab] ? p.tab : "playlists";
     const body = h("div", {});
     root.append(h("h1", { class: "page-title" }, tabs[tab]), body); // Avant, quatre onglets ici : ils sont dans la barre latérale.
     if (tab === "month") return statsPage(body, p, token);
-    try {
-      {
+    const kept = tab === "playlists" ? playlistsCache && JSON.stringify(playlistsCache) : libKept.gen === profileGen ? libKept[tab] : null;
+    const paint = (c, again = false) => {
+      // Une playlist affichée à l'accueil n'apparaît plus dans la Bibliothèque ; albums et artistes : tous, même épinglés
+      // (comme sur iPhone). Avant, un album ou un artiste aimé puis épinglé semblait absent.
+      let list = applyLibOrder(tab, (tab === "playlists" ? [FLOW_CARD, LOVED_CARD, MP3_CARD, ...(podcastsOn ? [PODCASTS_CARD] : []), ...c] : c).filter((x) => tab !== "playlists" || !onHome(x)));
+      if (!list.length) { body.replaceChildren(h("p", { class: "empty" }, tr("Rien ici pour le moment."))); }
+      else {
+        const grid = h("div", { class: "grid" + (again ? "" : " fade-in") + (layoutOf("library") === "list" ? " as-list" : "") + (tab === "artists" ? " no-sub" : "") }, list.map((x) => card(x)));
+        repairAlbumCovers(list, (c) => {
+          grid.querySelectorAll(`.card[data-key="${CSS.escape(itemKey(c))}"] .art img`).forEach((img) => { img.src = c.cover_url; });
+        });
+        // Glisse une carte pour la déplacer : l'ordre est mémorisé pour cet onglet.
+        makeSortable(grid, (from, to, after) => {
+          list = moveByKey(list, from, to, after);
+          saveLibOrder(tab, list);
+          if (tab === "playlists") paintSide();
+          grid.replaceChildren(...list.map((x) => card(x)));
+        });
+        body.replaceChildren(grid);
+      }
+    };
+    const load = async () => {
+      try {
         const c = await invoke({ playlists: "user_playlists", albums: "user_albums", artists: "user_artists" }[tab]);
-        if (tab === "albums" || tab === "artists") favorites[tab === "albums" ? "album" : "artist"] = Promise.resolve(new Set(c.map((x) => x.id)));
+        // Avant, la liste d'une page déjà quittée était gardée quand même : un cœur ajouté entre-temps s'éteignait, et les
+        // favoris d'un profil passaient dans un autre.
         if (!alive(token)) return;
+        const text = JSON.stringify(c); // avant tout dessin : les pochettes réparées changent les cartes
+        if (tab === "albums" || tab === "artists") favorites[tab === "albums" ? "album" : "artist"] = Promise.resolve(new Set(c.map((x) => x.id)));
         refreshPins(c, tab === "playlists");
         if (tab === "playlists") { cleanupCovers(c, playlistsCache); playlistsCache = c; playlistsAt = Date.now(); paintSide(); saveStartupCopy(); }
-        // Une playlist affichée à l'accueil n'apparaît plus dans la Bibliothèque ; albums et artistes : tous, même épinglés
-        // (comme sur iPhone). Avant, un album ou un artiste aimé puis épinglé semblait absent.
-        let list = applyLibOrder(tab, (tab === "playlists" ? [FLOW_CARD, LOVED_CARD, MP3_CARD, ...(podcastsOn ? [PODCASTS_CARD] : []), ...c] : c).filter((x) => tab !== "playlists" || !onHome(x)));
-        if (!list.length) { body.replaceChildren(h("p", { class: "empty" }, tr("Rien ici pour le moment."))); }
-        else {
-          const grid = h("div", { class: "grid fade-in" + (layoutOf("library") === "list" ? " as-list" : "") + (tab === "artists" ? " no-sub" : "") }, list.map((x) => card(x)));
-          repairAlbumCovers(list, (c) => {
-            grid.querySelectorAll(`.card[data-key="${CSS.escape(itemKey(c))}"] .art img`).forEach((img) => { img.src = c.cover_url; });
-          });
-          // Glisse une carte pour la déplacer : l'ordre est mémorisé pour cet onglet.
-          makeSortable(grid, (from, to, after) => {
-            list = moveByKey(list, from, to, after);
-            saveLibOrder(tab, list);
-            if (tab === "playlists") paintSide();
-            grid.replaceChildren(...list.map((x) => card(x)));
-          });
-          body.replaceChildren(grid);
-        }
+        else libKept = { ...(libKept.gen === profileGen ? libKept : { gen: profileGen }), [tab]: text };
+        if (text !== kept) paint(c, !!kept);
+      } catch (e) {
+        if (!alive(token)) return; // erreur d'une page déjà quittée : rien
+        if (kept) return err(e); // la liste connue reste affichée
+        logErr(e);
+        // Avant, une bulle de quelques secondes, puis une page vide sans moyen de réessayer.
+        body.replaceChildren(h("div", { class: "view-error" }, h("p", {}, friendly(e)),
+          h("button", { class: "btn glass", onclick: () => go("library", p, false) }, tr("Réessayer"))));
       }
-    } catch (e) {
-      if (!alive(token)) return; // erreur d'une page déjà quittée : rien
-      logErr(e);
-      // Avant, une bulle de quelques secondes, puis une page vide sans moyen de réessayer.
-      body.replaceChildren(h("div", { class: "view-error" }, h("p", {}, friendly(e)),
-        h("button", { class: "btn glass", onclick: () => go("library", p, false) }, tr("Réessayer"))));
-    }
+    };
+    // La dernière liste connue tout de suite, relue derrière et redessinée seulement si Deezer en donne une autre. Avant, une
+    // page vide à chaque visite, le temps que Deezer réponde.
+    if (!kept) return load();
+    paint(JSON.parse(kept));
+    load();
   }
 
   // ---- Mon mois : le récap mensuel officiel de Deezer (My Deezer Month), mois par mois avec les flèches.
@@ -3447,54 +3570,6 @@ function start() {
       toast(tr("Pochette enregistrée dans Téléchargements"));
     } catch (e) { toast(tr("Enregistrement impossible : {0}", friendly(e))); }
   }
-  // Image du mois à partager (format story, 1080 x 1920), dessinée ici puis enregistrée dans Téléchargements.
-  async function saveMonthImage(s, title) {
-    toast(tr("Préparation de l'image…"));
-    const load = loadImage;
-    const tracks = s.top_tracks.slice(0, 5), artist = s.top_artists[0];
-    const [face, ...covers] = await Promise.all([load(artist?.picture_url), ...tracks.map((t) => load(t.cover_url))]);
-    const cv = document.createElement("canvas");
-    cv.width = 1080; cv.height = 1920;
-    const g = cv.getContext("2d");
-    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg"); g.fillRect(0, 0, 1080, 1920);
-    const font = getComputedStyle(document.body).fontFamily;
-    const text = (t, x, y, size, weight = 700, color = "#fff", max = 960) => {
-      g.font = `${weight} ${size}px ${font}`; g.fillStyle = color;
-      let v = t;
-      while (g.measureText(v).width > max && v.length > 1) v = v.slice(0, -1);
-      g.fillText(v === t ? t : `${v.trimEnd()}…`, x, y);
-    };
-    const rounded = (img, x, y, side, r) => {
-      if (!img) return;
-      g.save(); g.beginPath(); g.roundRect(x, y, side, side, r); g.clip(); g.drawImage(img, x, y, side, side); g.restore();
-    };
-    text(tr("Mon mois"), 80, 170, 56, 600, "rgba(255,255,255,.85)");
-    text(title, 80, 270, 92, 800);
-    text(fmtMinutes(s.minutes), 80, 450, 150, 800);
-    text(tr("d'écoute"), 80, 520, 46, 600, "rgba(255,255,255,.85)");
-    text(tr("{0} écoutes · {1} titres · {2} artistes", s.streams.toLocaleString(LOCALE), s.tracks.toLocaleString(LOCALE), s.artists.toLocaleString(LOCALE)), 80, 600, 38, 500, "rgba(255,255,255,.8)");
-    if (artist) {
-      rounded(face, 80, 660, 200, 100);
-      text(tr("Artiste du mois"), 310, 730, 36, 500, "rgba(255,255,255,.75)");
-      text(artist.name, 310, 795, 60, 800, "#fff", 690);
-    }
-    if (tracks.length) text(tr("Mes titres du mois"), 80, 960, 44, 700);
-    tracks.forEach((t, i) => {
-      const y = 1000 + i * 150;
-      text(String(i + 1), 80, y + 82, 44, 800, "rgba(255,255,255,.6)");
-      rounded(covers[i], 140, y, 124, 16);
-      text(t.title, 290, y + 56, 42, 700, "#fff", 710);
-      text(t.artist, 290, y + 106, 34, 500, "rgba(255,255,255,.7)", 710);
-    });
-    if (s.top_genres[0]) text(tr("Genre du mois : {0}", s.top_genres[0].name), 80, 1800, 38, 600, "rgba(255,255,255,.8)");
-    try {
-      const blob = await new Promise((done) => cv.toBlob(done, "image/jpeg", 0.92));
-      const jpeg = new Uint8Array(await blob.arrayBuffer());
-      await invoke("save_image", jpeg, { headers: { "x-name": encodeURIComponent(tr("Mon mois {0}.jpg", title)) } });
-      toast(tr("Image enregistrée dans Téléchargements"));
-    } catch (e) { toast(tr("Enregistrement impossible : {0}", friendly(e))); }
-  }
-
   // Stats : le récap du mois, celui de l'année ou tout depuis le début, au choix (le dernier choix est gardé).
   function statsPage(body, p, token) {
     let saved = null;
@@ -3930,7 +4005,6 @@ function start() {
           h("div", { class: "mm-genre" },
             h("div", { class: "mm-genre-row" }, h("span", {}, g.name), h("span", { class: "mm-sub" }, fmtMinutes(g.minutes))),
             h("div", { class: "mm-bar" }, h("span", { style: `width:${Math.round(g.minutes / maxGenre * 100)}%` })))))) : null,
-      h("div", { class: "set-actions" }, h("button", { class: "btn glass", onclick: () => saveMonthImage(s, `${name.charAt(0).toUpperCase()}${name.slice(1)} ${s.year}`) }, tr("Enregistrer l'image de mon mois"))),
       h("p", { class: "hint mm-foot" }, tr("Statistiques officielles de Deezer (My Deezer Month), mises à jour par Deezer."))));
   }
 
@@ -3974,6 +4048,7 @@ function start() {
       try {
         await send;
         heartSent(key, on);
+        libKept = { gen: -1 };
         toast(on ? tr("Ajouté à ta bibliothèque") : tr("Retiré de ta bibliothèque"));
       } catch (e) {
         const real = heartSent(key);
@@ -4074,12 +4149,13 @@ function start() {
       shelf(tr("Artistes similaires"), c.related)));
   }
 
-  async function collection(root, p, token, fromBack = false) {
+  async function collection(root, p, token, fromBack = false, want = 0) {
     const edits = likeEdits;
-    // Artistes et albums (ils ne changent pas d'une minute à l'autre) : gardés 10 min pour le retour en arrière.
-    const keep = p.kind === "artist" || p.kind === "album";
+    // Gardés pour le retour en arrière : 10 min, et 2 min pour une playlist (elle a pu changer sur un autre appareil). Avant,
+    // revenir d'un album à sa playlist la retéléchargeait en entier.
+    const keep = ["artist", "album", "playlist", "mix"].includes(p.kind);
     const hit = keep && fromBack ? backCache.get(backKey(p)) : null;
-    const c = hit && Date.now() - hit.at < 10 * 60_000 ? hit.c
+    const c = hit && Date.now() - hit.at < (p.kind === "playlist" ? 2 : 10) * 60_000 ? hit.c
       : p.kind === "mix" ? await invoke("open_mix", { key: p.key }) : await invoke("open_collection", { kind: p.kind, id: p.id });
     if (!alive(token)) return;
     if (keep) {
@@ -4171,10 +4247,24 @@ function start() {
         // Dates et pochettes réparées : demandées au premier affichage seulement (elles restent dans les titres) ; avant,
         // chaque lettre tapée, chaque tri et chaque titre retiré les redemandaient à Deezer pour toute la liste.
         const make = listed ? trackListBox : trackList;
+        // Longue liste vue depuis le haut : le premier écran tout de suite, le reste juste après son affichage. Avant, 3 000 titres
+        // retenaient la page 0,15 s (près d'une seconde sur un PC lent).
+        const whole = c.kind === "album" || order.length < 400 || (!listed && want) || root.scrollTop > 600;
         pick.stop(); // lignes refaites : les titres cochés aussi seraient à refaire
         listed = true;
         // La recherche ne filtre que l'affichage : lancer un titre trouvé met toute la liste (dans l'ordre de tri) dans la file.
-        built = { key, count: c.tracks.length, order, hay: null, box: make(order, order, null, extraMenu, playFrom(c), pick) };
+        const rows = (list, make) => make(list, order, null, extraMenu, playFrom(c), pick);
+        const mine = built = { key, count: c.tracks.length, order, hay: null, box: rows(whole ? order : order.slice(0, 100), whole ? make : trackListBox) };
+        if (!whole) {
+          // Appelée avant toute action qui a besoin de toutes les lignes (retrait, recherche, sélection).
+          mine.finish = () => {
+            mine.finish = null;
+            mine.box.append(...rows(order.slice(100), trackListBox).children);
+            if (make === trackList) { fillDates(order, mine.box); checkCovers(order, mine.box); }
+            refreshRowIcons(); // titre en cours parmi elles : son icône « pause »
+          };
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => { if (built === mine && alive(token)) mine.finish?.(); })));
+        }
         if (c.kind === "album" && key === "original") numberDiscs(built.box, order);
         listHost.replaceChildren(built.box, noMatch);
       }
@@ -4183,6 +4273,7 @@ function start() {
     // Recherche dans la liste : chaque mot doit se trouver dans le titre, les artistes ou l'album.
     function applyFilter() {
       const words = norm(query).split(/\s+/).filter(Boolean);
+      if (words.length) built.finish?.();
       built.hay ??= built.order.map((t) => norm(`${t.title} ${t.artist} ${t.album}`));
       // Lignes des titres seulement (pas les « CD 2 » d'un album, masqués pendant une recherche).
       const rows = built.box.querySelectorAll(":scope > .track");
@@ -4205,6 +4296,7 @@ function start() {
       const gone = new Set(ids);
       const keep = (list) => { let n = 0; for (const t of list) if (!gone.has(t.id)) list[n++] = t; list.length = n; };
       if (built) {
+        built.finish?.();
         if (built.order !== c.tracks) keep(built.order);
         built.hay = null;
         built.box.querySelectorAll(":scope > .track").forEach((row) => { if (gone.has(Number(row.dataset.tid))) row.remove(); });
@@ -4218,11 +4310,11 @@ function start() {
       c.tracks = tracks;
       renderList();
       const sum = root.querySelector(".detail-sum");
-      if (sum) sum.textContent = tracksSummary(c.tracks, c.release_date);
+      if (sum && alive(token)) sum.textContent = tracksSummary(c.tracks, c.release_date); // page quittée : cet en-tête est celui d'une autre
     };
     if (c.kind === "loved") lovedPage = { token, drop, add };
     const pick = trackPicker({
-      host: listHost, order: () => built?.order ?? [], loved: c.kind === "loved",
+      host: listHost, order: () => { built?.finish?.(); return built?.order ?? []; }, loved: c.kind === "loved",
       remove: c.kind === "loved" ? null : ownList ? async (ids) => {
         try { await invoke("playlist_remove", { playlistId: c.id, trackIds: ids }); drop(...ids); toast(ids.length > 1 ? tr("{0} titres retirés de « {1} »", ids.length, titleOf(c)) : tr("Retiré de « {0} »", titleOf(c))); }
         catch (e) { err(e); }
@@ -4283,9 +4375,9 @@ function start() {
             c.kind === "mp3" ? h("button", { class: "btn glass", onclick: importMp3 }, tr("＋  Importer un MP3")) : null,
             c.tracks.length ? shuffleButton(() => {
               // Mode aléatoire allumé, comme sur iPhone. Avant, la liste était mélangée à part : le bouton du lecteur restait éteint,
-              // et le couper ne rendait pas l'ordre de la page.
+              // et le couper ne rendait pas l'ordre de la page (celui du tri choisi).
               if (!shuffle) toggleShuffle();
-              play(c.tracks, Math.floor(Math.random() * c.tracks.length), playFrom(c));
+              play(ordered(), Math.floor(Math.random() * c.tracks.length), playFrom(c));
             }) : null) : null)),
       c.tracks.length > 1 ? h("div", { class: "sortbar" }, wrap, wayBtn,
         h("button", { class: "sort-btn", onclick: () => pick.start() }, iconEl("check-circle", "way-ic"), h("span", {}, tr("Sélectionner"))), filterBox) : null,
@@ -4529,6 +4621,7 @@ function start() {
   // pour la reprise. Avant, lecture repartait de l'ancienne position.
   function seekTo(ms) {
     if (anchor) anchor = { ...anchor, position_ms: ms, sent_at_ms: Date.now() };
+    episodeWait = null; // déplacé à la main : ce choix compte tout de suite
     optimisticUntil = Date.now() + 500;
     seekGuard = { ms, until: Date.now() + 1500 }; // ignore les positions d'avant le seek
     if (pendingRestore) pendingRestore.ms = ms;
@@ -4658,7 +4751,7 @@ function start() {
   let queueHistory = true; // Réglages › Lecture › Historique dans la file : « Déjà joués » au-dessus du titre en cours
   try { queueHistory = localStorage.getItem("queue_history") !== "0"; } catch { /* ignoré */ }
   // File enregistrée dans un moment creux (voir « player://queue-index »), et rattrapée à la fermeture de la page.
-  let queueSaveAsk = 0;
+  let queueSaveAsk = 0, queueFrame = 0;
   function saveLastQueueSoon() {
     if (queueSaveAsk) return;
     const run = () => { queueSaveAsk = 0; saveLastQueue(); };
@@ -4832,7 +4925,15 @@ function start() {
   document.addEventListener("keydown", (e) => {
     if ($("app").hidden) return;
     const typing = e.target instanceof HTMLInputElement && e.target.type !== "range";
-    if (document.getElementById("modal")) return; // la fenêtre de saisie gère ses propres touches
+    // La fenêtre de saisie gère ses propres touches. Un bouton cliqué puis retiré (« Autoriser ») lui fait perdre le focus :
+    // Échap lui est renvoyé. Avant, il ne faisait plus rien.
+    const modal = [...document.querySelectorAll("#modal")].pop();
+    if (modal) {
+      if (e.key === "Escape" && !modal.contains(e.target)) {
+        if (document.getElementById("ctx")) closeCtx(); else modal.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      }
+      return;
+    }
     // Plein écran : F11 ; sur Mac aussi ⌃⌘F, le raccourci de macOS (F11 y affiche le bureau).
     if ((e.key === "F11" && !$("full").hidden) || (IS_MAC && e.metaKey && e.ctrlKey && e.key.toLowerCase() === "f")) { e.preventDefault(); setOsFullscreen(!osFullscreen); return; }
     // ⌘, : les Réglages, comme dans toutes les apps du Mac.
@@ -5517,7 +5618,7 @@ function start() {
       setGroup("Session",
         setRow("refresh", tr("Vérifier la connexion"), h("button", { class: "btn glass", onclick: async () => {
           sessionCheck = tr("Vérification…"); repaint();
-          try { const info = await invoke("auto_login", { verify: true }); if (info) { sessionInfo = info; sessionCheck = tr("Session valide"); loadProfiles(); } else { closeSettings(); showLogin(tr("Session expirée : reconnecte-toi.")); return; } }
+          try { const info = await invoke("auto_login", { verify: true }); if (info) { refreshSession(info); sessionCheck = tr("Session valide"); loadProfiles(); } else { closeSettings(); showLogin(tr("Session expirée : reconnecte-toi.")); return; } }
           catch (e) { sessionCheck = tr("Échec : {0}", friendly(e)); } // avant : message technique brut (« http: error sending request… »)
           if (document.getElementById("settings")) settingsPaint?.();
         } }, tr("Vérifier"))),
@@ -6009,6 +6110,7 @@ function start() {
           store("podcasts", podcastsOn ? "1" : "0");
           // Accueil relu avec ou sans podcasts (éteints, Deezer met des rangées de musique à leur place).
           invoke("set_podcasts", { on: podcastsOn }).catch(() => {});
+          syncEpisodes();
           paintReco();
           paintSide();
           paint();
@@ -6160,13 +6262,17 @@ function start() {
     $("offline").hidden = true;
     invoke("network_back").catch(() => {}); // musique arrêtée par la coupure : elle repart sans attendre son prochain essai
     toast(tr("Connexion rétablie"));
+    // Mise à jour restée sans réponse : redemandée. Avant, lancée sans réseau, l'app attendait que sa fenêtre soit réduite puis rouverte.
+    if (updateState === "failed") { updateAt = 0; autoUpdate(); }
+    syncEpisodes(); // positions notées sans réseau
     // Lancée sans réseau : l'écran de connexion s'est affiché faute de pouvoir joindre Deezer. La session enregistrée
     // est rouverte maintenant (rien ne se passe après une vraie déconnexion : plus d'identifiant enregistré).
     // Démarrage encore en cours (écran de chargement) : il s'en charge, pas de seconde connexion en même temps.
     if (!$("splash").hidden) { missedOnline = true; return; }
     if ($("app").hidden) { invoke("auto_login").then((info) => { if (info && $("app").hidden) showApp(info); }).catch(() => {}); return; }
     const top = stack[stack.length - 1];
-    if (top) redraw(top.view, top.params); // recharge la vue courante
+    // Recharge la vue courante, sauf une liste où l'on cherche ou coche des titres : avant, tout était effacé.
+    if (top && !picking && !document.querySelector("#view .filter-box input")?.value) redraw(top.view, top.params);
     if (!playlistsAt) myPlaylists().catch(() => {}); // barre latérale : playlists pas encore lues
   });
   if (!navigator.onLine) $("offline").hidden = false;
@@ -6329,6 +6435,7 @@ function start() {
         f.classList.add("open");
         fitFullTitle();
         nameShared(true);
+        $("ftoggle").focus({ preventScroll: true }); // avant, demandé lecteur encore caché : Espace rouvrait le lecteur
       });
       t.finished.finally(() => { f.classList.remove("instant"); delete document.documentElement.dataset.vt; });
     } else {
@@ -6336,8 +6443,8 @@ function start() {
       fitFullTitle();
       void f.offsetWidth; // force le premier rendu pour que la transition parte de l'état fermé
       f.classList.add("open");
+      $("ftoggle").focus({ preventScroll: true });
     }
-    $("ftoggle").focus({ preventScroll: true });
     if (lyricsOn && lyricsFor !== current.id) loadLyrics(); // titre changé lecteur fermé : ses paroles maintenant
   }
   // Vrai plein écran de la fenêtre, proposé dans le lecteur plein écran (bouton en haut à droite ou F11).
@@ -6469,7 +6576,7 @@ function start() {
   // Bibliothèque, historique de recherche, noms et pochettes choisis ici. Avant, le compte suivant les retrouvait.
   function forgetAccountLocalData() {
     restoreNav = null; // page à rouvrir, déjà lue au lancement : c'est celle de l'ancien compte
-    episodeProgress = {}; episodeKey = null; // avancée des épisodes de podcast (ses clés sont effacées plus bas)
+    episodeProgress = {}; episodeSync = {}; episodeKey = null; // avancée des épisodes de podcast (ses clés sont effacées plus bas)
     try {
       for (const k of Object.keys(localStorage)) {
         // `cover_sent:` : marques « envoyée à Deezer » des versions d'avant (plus écrites), effacées aussi.
@@ -6525,7 +6632,11 @@ function start() {
       if (d.op === "update") {
         let hit = false;
         queueTracks = queueTracks.map((t) => (t.id === d.track.id ? ((hit = true), d.track) : t));
-        if (hit) { queueIndex = d.index; renderQueue(); saveLastQueue(); }
+        if (hit) {
+          // Flow ou mix lancé : jusqu'à 100 titres complétés d'un coup. Avant, la file ouverte était redessinée et réécrite à chacun.
+          queueIndex = d.index; saveLastQueueSoon();
+          queueFrame ||= requestAnimationFrame(() => { queueFrame = 0; renderQueue(); });
+        }
         return;
       }
       const ok = d.op === "insert" ? d.at <= n : d.op === "remove" ? d.at < n : d.from < n && d.to < n;
@@ -6551,7 +6662,17 @@ function start() {
       recoStale = true;
       refreshStale();
     });
-    on("player://stopped", () => { saveLastPos(true); if (isEpisode(current)) noteEpisode(current, episodePos(current), true); anchor = null; setPlayIcon(false); syncProgress(); });
+    on("player://stopped", () => {
+      saveLastPos(true);
+      if (isEpisode(current)) {
+        const ms = episodePos(current);
+        noteEpisode(current, ms, true);
+        episodeAt = { id: current.id, ms, playing: false, at: 0 }; episodeLive = null;
+        // Rendue au lecteur, qui l'oublie en s'arrêtant : avant, Stop puis lecture repartait de zéro et effaçait la position.
+        resumeEpisodes([current]);
+      }
+      anchor = null; setPlayIcon(false); syncProgress();
+    });
     // Volume du système modifié ailleurs (touches du clavier, mélangeur…) : les curseurs suivent, sauf pendant un geste en cours.
     on("player://volume", (e) => { if (Date.now() - volTouched > 800) paintVolume(Math.round(Number(e.payload) * 100)); });
     on("player://closed", () => {
@@ -6601,6 +6722,8 @@ function start() {
       const prev = anchor, expected = prev ? currentPos() : 0;
       anchor = p;
       if (p.playing || prev?.playing) saveLastPos(!p.playing); // à la pause, tout de suite
+      if (!p.playing || !isEpisode(current)) episodeLive = null;
+      else if (episodeLive !== current.id) episodeStarts();
       // Épisode de podcast : sa position, gardée régulièrement et à la pause (pas après un saut : nouveau titre ou déplacement).
       if (isEpisode(current) && prev && Math.abs(p.position_ms - expected) < 5000) {
         episodeAt = { id: current.id, ms: p.position_ms, playing: p.playing, at: performance.now() };
@@ -6640,7 +6763,7 @@ function start() {
       await coversReady; // pochettes choisies ici : prêtes avant le premier affichage
       if (!info) { clearStartupCopy(); showLogin(known ? tr("Session expirée : reconnecte-toi.") : ""); }
       else if (!copy || info.user_id !== copy.user) showApp(info);
-      else { sessionInfo = info; sessionCheck = ""; } // déjà affichée sur sa copie : rien à refaire
+      else refreshSession(info); // déjà affichée sur sa copie
     }
     catch (e) {
       // Lancée sur sa copie mais Deezer injoignable : l'app reste ouverte dessus ; tout se recharge au retour du réseau.

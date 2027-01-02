@@ -13,7 +13,7 @@ use url::Url;
 
 mod catalog;
 mod podcast;
-pub use podcast::{is_episode, Podcast, EPISODE_BASE};
+pub use podcast::{is_episode, EpisodeMark, Podcast, EPISODE_BASE};
 mod genius;
 mod lrclib;
 mod credits;
@@ -281,6 +281,8 @@ pub struct DeezerClient {
     home_cache: std::sync::Mutex<Option<(u64, std::time::Instant, Vec<catalog::Section>)>>,
     /// Option Podcasts de l'app (voir `set_podcasts`) : éteinte, aucun podcast n'est demandé à Deezer.
     podcasts: std::sync::atomic::AtomicBool,
+    /// Positions d'épisodes refusées par Deezer (numéro, date) : pas renvoyées avant le prochain lancement (voir `sync_episodes`).
+    marks_refused: std::sync::Mutex<std::collections::HashSet<(i64, u64)>>,
     /// Rangée « Écouté récemment » affichée (voir `set_recent`).
     recent_on: std::sync::atomic::AtomicBool,
     /// Langue de l'app (voir `set_language`), pour les textes écrits par Deezer (rangées de l'accueil, genres, mix).
@@ -291,7 +293,7 @@ pub struct DeezerClient {
     /// peut-être pas : sans cette liste, on ne pourrait plus changer de profil depuis un enfant). `None` : pas encore lus.
     family: std::sync::Mutex<Option<Vec<Profile>>>,
     /// Jeton d'accès des services récents (pipe), gardé quelques minutes pour le compte ou profil ouvert.
-    jwt: std::sync::Mutex<Option<(u64, std::time::Instant, String)>>,
+    jwt: std::sync::Mutex<Option<(u64, std::time::SystemTime, String)>>,
     /// Pochettes réparées (ancienne image supprimée chez Deezer → image actuelle de l'album), par md5 : remises
     /// d'office dans les listes ouvertes ensuite (voir `repaired_cover`).
     cover_fixes: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -315,7 +317,7 @@ impl DeezerClient {
     pub fn new() -> Result<Self> {
         let jar = Arc::new(CookieStoreMutex::default());
         let http = std::sync::RwLock::new(Self::build_http(jar.clone())?);
-        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), recent_on: std::sync::atomic::AtomicBool::new(true), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), renewed: std::sync::Mutex::new(None), listener: Default::default(), loved_gen: Arc::default(), lang: std::sync::RwLock::new("fr".into()), flow_genres: std::sync::Mutex::default() })
+        Ok(Self { http, jar, session: RwLock::new(None), refresh_lock: Mutex::new(()), open_failed: std::sync::Mutex::new(None), loved_cache: std::sync::Mutex::new(None), loved_fetch: Mutex::new(()), date_cache: std::sync::Mutex::new(std::collections::HashMap::new()), home_cache: std::sync::Mutex::new(None), podcasts: std::sync::atomic::AtomicBool::new(false), marks_refused: Default::default(), recent_on: std::sync::atomic::AtomicBool::new(true), profile: std::sync::Mutex::new(None), family: std::sync::Mutex::new(None), jwt: std::sync::Mutex::new(None), cover_fixes: std::sync::Mutex::new(std::collections::HashMap::new()), cover_fixes_file: std::sync::Mutex::new(None), cover_misses: std::sync::Mutex::new(std::collections::HashMap::new()), renewed: std::sync::Mutex::new(None), listener: Default::default(), loved_gen: Arc::default(), lang: std::sync::RwLock::new("fr".into()), flow_genres: std::sync::Mutex::default() })
     }
 
     /// Langue de l'app (« fr », « en », « es »). Changée : l'accueil gardé est oublié (relu dans cette langue).
@@ -1741,7 +1743,7 @@ mod tests {
         // L'app est sur le profil 7 ; la session est retombée sur le titulaire (1). Refusé avant tout envoi.
         c.listener.store(7, std::sync::atomic::Ordering::SeqCst);
         *c.session.write().await = Some(session(1));
-        *c.jwt.lock().unwrap() = Some((1, std::time::Instant::now(), "x".into()));
+        *c.jwt.lock().unwrap() = Some((1, std::time::SystemTime::now(), "x".into()));
         assert!(matches!(c.like_track(5).await, Err(DeezerError::ListenerChanged)));
         assert!(matches!(c.playlist_add(3, &[5]).await, Err(DeezerError::ListenerChanged)));
         assert!(matches!(c.pipe("X", "mutation X { a }", json!({})).await, Err(DeezerError::ListenerChanged)));

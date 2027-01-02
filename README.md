@@ -116,7 +116,8 @@ The same `.dmg` works on Intel and Apple silicon Macs.
   ready (often several days), or imports the one received by email, then works everything out on your computer: listening time,
   rankings, habits by hour, day and month, record day and longest streak.
 - **Explicit content**: an option (off by default) shows an "E" on explicit tracks, like in Deezer.
-- **Podcasts** (off by default): episodes resume where you stopped, with -15 s / +30 s buttons.
+- **Podcasts** (off by default): episodes resume where you stopped, even when that was on your other computer or your
+  iPhone (the position is kept on your Deezer account), with -15 s / +30 s buttons.
 
 ### Player
 

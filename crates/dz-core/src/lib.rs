@@ -785,8 +785,9 @@ impl Actor {
                 if before.is_some_and(|(artist, explicit)| artist == now.artist && explicit == now.explicit) {
                     return; // rien de nouveau
                 }
-                // Titre affiché en ce moment : le lecteur, la barre et la zone de lecture du système se mettent à jour.
-                if self.engine.shared.current_id.load(Ordering::Relaxed) == id || self.queue.get(self.index) == Some(&id) {
+                // Titre affiché en ce moment : le lecteur, la barre et la zone de lecture du système se mettent à jour. Celui de la
+                // file, pas celui qu'on entend encore : avant, l'ancien titre revenait à l'écran pendant le chargement du suivant.
+                if self.queue.get(self.index) == Some(&id) {
                     if let Ok(mut s) = self.snap.lock() {
                         s.current = Some(now.clone());
                     }
@@ -799,7 +800,7 @@ impl Actor {
                 info.cover_url = Some(cover);
                 let now = info.clone();
                 // Titre affiché en ce moment : grand lecteur, mini-lecteur et écran verrouillé prennent la bonne pochette.
-                if self.engine.shared.current_id.load(Ordering::Relaxed) == id || self.queue.get(self.index) == Some(&id) {
+                if self.queue.get(self.index) == Some(&id) {
                     if let Ok(mut s) = self.snap.lock() {
                         s.current = Some(now.clone());
                     }
@@ -1038,6 +1039,7 @@ impl Actor {
                 }
             }
             PlayerCmd::Stop => {
+                self.recover_at = None; // avant, arrêtée juste après une coupure, la musique repartait
                 self.engine.stop();
                 self.cancel_streams();
                 self.restart = true; // l'écoute s'arrête là
@@ -2969,6 +2971,34 @@ mod tests {
         poor.artists = vec![dz_api::ArtistRef { id: 1, name: "Heuss L'enfoiré".into() }];
         a.seed_infos(vec![poor]);
         assert_eq!(a.infos[&7].artist, "Heuss L'enfoiré, Timar");
+    }
+
+    /// Artistes ou pochette de l'ancien titre, reçus pendant le chargement du suivant : il ne revient pas à l'écran.
+    #[tokio::test]
+    async fn late_details_of_the_old_track_do_not_bring_it_back() {
+        let mut a = actor(vec![-1, -2], 1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        a.events = tx;
+        a.seed_infos(vec![track(-1), track(-2)]);
+        a.engine.shared.current_id.store(-1, Ordering::Relaxed); // encore entendu
+        for (id, shown) in [(-1, false), (-2, true)] {
+            for cmd in [
+                PlayerCmd::Enrich { info: TrackInfo { artist: "A, B".into(), full_artists: true, ..track(id) } },
+                PlayerCmd::CoverFixed { id, cover: "x".into() },
+            ] {
+                a.on_cmd(cmd).await;
+                assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, CoreEvent::Track(_))), shown);
+            }
+        }
+    }
+
+    /// Touche « Stop » juste après une coupure : la reprise prévue est annulée.
+    #[tokio::test]
+    async fn stop_cancels_a_planned_recovery() {
+        let mut a = actor(vec![-500], 0);
+        a.recover_at = Some(Instant::now());
+        a.on_cmd(PlayerCmd::Stop).await;
+        assert!(a.recover_at.is_none());
     }
 
     /// Cas réel : « California (feat. WIXO & LA2S) » lancé depuis une liste qui ne donnait que Ghost Killer Track.

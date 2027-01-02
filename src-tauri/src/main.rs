@@ -1062,6 +1062,12 @@ fn resume_at(state: State<'_, AppState>, positions: Vec<(i64, u64)>) -> Result<(
     Ok(state.player.send(PlayerCmd::ResumeAt { positions })?)
 }
 
+/// Positions des épisodes partagées par le compte Deezer (voir `DeezerClient::sync_episodes`).
+#[tauri::command]
+async fn sync_episodes(state: State<'_, AppState>, user: u64, marks: Vec<dz_api::EpisodeMark>) -> Result<Vec<dz_api::EpisodeMark>, IpcError> {
+    Ok(state.api.sync_episodes(user, &marks).await?)
+}
+
 /// Dates de sortie (« AAAA-MM-JJ ») pour des titres dont la liste ne les contient pas ; l'interface les ajoute après coup.
 #[tauri::command]
 async fn track_dates(state: State<'_, AppState>, ids: Vec<i64>) -> Result<std::collections::HashMap<i64, String>, IpcError> {
@@ -2866,7 +2872,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_version, check_update, open_update, open_discord, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            sync_episodes, app_version, check_update, open_update, open_discord, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile
