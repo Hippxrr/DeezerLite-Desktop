@@ -75,7 +75,7 @@ def iphone(repo):
 def main():
     default = "black-violet"
     for path, size in ((OUT / "icon.png", 512), (OUT / "32x32.png", 32), (OUT / "128x128.png", 128), (OUT / "128x128@2x.png", 256),
-                       (ROOT / "docs" / "logo.png", 512)):
+                       (ROOT / "docs" / "app-icon.png", 512)):
         icon(size, default).save(path, optimize=True)
     icon(1024, default).save(OUT / "icon.icns")
     ico(OUT / "icon.ico", default)
