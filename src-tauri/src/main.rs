@@ -1358,7 +1358,11 @@ async fn login_with_web(app: AppHandle, state: State<'_, AppState>) -> Result<Se
         .map_err(|e: url::ParseError| IpcError::Other(e.to_string()))?;
 
     let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(login_url))
-        .title(if state.api.lang() == "en" { "Log in to Deezer" } else { "Connexion à Deezer" })
+        .title("Log in to Deezer")
+        // Toujours en anglais, comme la page de connexion de l'app : Deezer choisit la langue selon le pays (« /fr/login/ »).
+        .initialization_script(
+            r#"if (location.host === "account.deezer.com" && /^\/(?!en\/)[a-z-]{2,5}\/login/.test(location.pathname)) location.replace(location.pathname.replace(/^\/[a-z-]+/, "/en") + location.search + location.hash);"#,
+        )
         .inner_size(480.0, 720.0)
         .incognito(true);
     // Sous macOS le profil est déjà isolé par le mode privé ; le dossier dédié n'existe que sous Windows / Linux.
@@ -1756,6 +1760,8 @@ async fn subscribe_progress(
         let mut first = true;
         // Dernier envoi : (lecture, durée, position, moment).
         let mut last: Option<(bool, u64, u64, std::time::Instant)> = None;
+        #[cfg(windows)]
+        let mut was_covered = false;
         loop {
             // Rappel de la position chaque seconde seulement en lecture ; en pause, on attend le prochain changement d'état
             // (aucun réveil toutes les secondes pour rien).
@@ -1788,6 +1794,18 @@ async fn subscribe_progress(
             let hidden = app
                 .get_webview_window(&label)
                 .is_some_and(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false));
+            // Fenêtre entièrement recouverte par une autre : la page s'endort aussi (vagues, barre). Avant, tout y tournait encore.
+            // Visible, même en partie ou sur un 2e écran, rien ne change. Regardé en lecture seulement : en pause, rien ne bouge.
+            #[cfg(windows)]
+            let hidden = {
+                let main = app.get_webview_window("main").filter(|_| label == "main" && msg.playing && !hidden);
+                let covered = main.and_then(|w| w.hwnd().ok()).is_some_and(|h| dz_os::window_covered(h.0));
+                if covered != was_covered {
+                    was_covered = covered;
+                    let _ = app.emit_to("main", "window://covered", covered);
+                }
+                hidden || covered
+            };
             if hidden {
                 if let Some((was_playing, dur, pos, at)) = last {
                     let expected = if was_playing { pos + at.elapsed().as_millis() as u64 } else { pos };

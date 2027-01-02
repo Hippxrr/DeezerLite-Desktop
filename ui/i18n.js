@@ -7,14 +7,17 @@ const LANG = (() => {
 const LOCALE = LANG === "en" ? "en-GB" : "fr-FR";
 document.documentElement.lang = LANG;
 
+// Page de connexion : toujours en anglais, messages compris. `english(() => tr(…))`.
+let inEnglish = false;
+function english(text) { inEnglish = true; try { return text(); } finally { inEnglish = false; } }
 // Texte dans la langue choisie ; {0}, {1}… sont remplacés par les valeurs données. Traduction absente : le français reste.
 function tr(text, ...values) {
-  const t = LANG === "en" ? EN[text] ?? text : text;
+  const t = LANG === "en" || inEnglish ? EN[text] ?? text : text;
   return values.length ? t.replace(/\{(\d)\}/g, (_, i) => values[i]) : t;
 }
 // Texte écrit par le cœur (« 12 titres », message d'erreur) : reconnu à sa forme.
 function trText(text) {
-  if (LANG !== "en" || !text) return text;
+  if (!(LANG === "en" || inEnglish) || !text) return text;
   if (EN[text]) return EN[text];
   for (const [shape, en] of EN_SHAPES) if (shape.test(text)) return text.replace(shape, en);
   return text;
@@ -714,8 +717,8 @@ const EN = {
   "Couleurs de la pochette": "Cover colors",
   "Quitter le plein écran": "Exit full screen",
   "Plein écran": "Full screen",
-  "Connexion…": "Signing in…",
-  "Connecte-toi dans la fenêtre Deezer…": "Log in in the Deezer window…",
+  "Connexion…": "Logging in…",
+  "Connecte-toi dans la fenêtre Deezer…": "Waiting for you in the Deezer window…",
   "Quitter Deezer Lite ?": "Quit Deezer Lite?",
   "La lecture s'arrêtera et l'application sera complètement fermée (elle ne restera pas en arrière-plan).": "Playback will stop and the app will be fully closed (it won't stay in the background).",
   "Quitter": "Quit",
@@ -781,10 +784,6 @@ const EN = {
   "la fenêtre de connexion est déjà ouverte": "the login window is already open",
   "Profil changé : recommence.": "Profile changed: try again.",
   "Le cache n'a pas pu être vidé.": "The cache couldn't be cleared.",
-  "Connecte-toi pour retrouver ta musique.": "Log in to get your music back.",
-  "Se connecter avec Deezer": "Log in with Deezer",
-  "Une fenêtre Deezer s'ouvre. L'application ne voit jamais ton mot de passe.": "A Deezer window opens. The app never sees your password.",
-  "Coller l'arl à la main": "Paste the arl by hand",
   "Rien en lecture": "Nothing playing",
   "Lance d'abord la lecture.": "Start playback first.",
   "Thème illisible : {0}": "Unreadable theme: {0}",

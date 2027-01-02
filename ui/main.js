@@ -31,7 +31,7 @@ if (!tauri) {
       // Erreur fatale au démarrage : plutôt qu'un écran vide, on affiche la page de connexion avec le message.
       console.error(e);
       $("splash").hidden = true; $("app").hidden = true; $("login").hidden = false;
-      $("login-msg").textContent = tr("Erreur au démarrage de l'interface. Ferme puis rouvre l'application.");
+      $("login-msg").textContent = english(() => tr("Erreur au démarrage de l'interface. Ferme puis rouvre l'application."));
     }
   });
 }
@@ -360,7 +360,7 @@ function start() {
     noteAccount([info.user_id]);
     // Autre compte qu'avant (session expirée, puis nouvelle connexion) : rien de l'ancien compte ne reste.
     if (sessionInfo && sessionInfo.user_id !== info.user_id) {
-      profileGen++; liked.clear(); disliked.clear(); forgetPlaylists(true); recoSections = null; recentCache = null; profiles = []; profilesKnown = false;
+      profileGen++; liked.clear(); clearDisliked(); forgetPlaylists(true); recoSections = null; recentCache = null; profiles = []; profilesKnown = false;
       favorites.album = favorites.artist = null; // avant, les cœurs des albums et artistes de l'ancien compte restaient
     }
     sessionInfo = info; sessionCheck = "";
@@ -387,6 +387,7 @@ function start() {
       queueTracks = snap.queue; queueIndex = snap.index;
       flowOn = !!snap.flow; // fenêtre recréée pendant un Flow
       paintFlow();
+      askedFlowStyles();
       if (snap.current) {
         setTrack(snap.current);
         saveWholeQueueSoon(); // a pu changer sans cette fenêtre
@@ -503,7 +504,7 @@ function start() {
       profiles = await invoke("profiles").catch(() => profiles);
       paintUser();
       // Tout ce qui venait du profil d'avant est rechargé : titres aimés, playlists, recommandations, vue affichée.
-      liked.clear(); disliked.clear();
+      liked.clear(); clearDisliked();
       loadLiked();
       forgetPlaylists(true); paintSide(); myPlaylists().catch(() => {});
       recoSections = null;
@@ -557,11 +558,12 @@ function start() {
     try { await invoke("set_quality", { quality: id }); } catch (e) { err(e); }
   }
 
-  function showLogin(msg = "") {
+  // `msg` : une fonction, pour que son texte soit fait en anglais (voir `english`).
+  function showLogin(msg = () => "") {
     leaveSplash();
     $("app").hidden = true;
     $("login").hidden = false;
-    $("login-msg").textContent = msg;
+    $("login-msg").textContent = english(msg);
   }
 
   // ------------------------------------------------------------ composants
@@ -2081,13 +2083,17 @@ function start() {
   let flowOn = false;
   const paintFlow = () => {
     document.documentElement.classList.toggle("flow-on", flowOn);
+    try { localStorage.setItem("flow_on", flowOn ? "1" : "0"); } catch { /* ignoré */ } // suivi par la fenêtre de l'icône (voir tray.js)
     paintSkips();
   };
   // Sept bulles : largeur et hauteur (% de la pochette), durée et décalage de leur mouvement. En pause : des points, celle du
   // milieu en ovale.
   const FLOW_BUBBLES = [[4.5, 13, .46, -.1], [6.5, 21, .52, -.3], [8.5, 29, .44, -.2], [13, 38, .5, 0], [8.5, 29, .48, -.35], [6.5, 21, .42, -.15], [4.5, 13, .5, -.25]];
-  const flowPulse = () => h("div", { class: "flow-pulse", "aria-hidden": "true" }, FLOW_BUBBLES.map(([w, ht, d, delay], i) =>
-    h("i", { style: `--w:${w};--h:${ht};--d:${d}s;--delay:${delay}s;--rest:${((i === 3 ? 0.6 : 1) * w / ht).toFixed(3)}` })));
+  // Vagues sorties de l'écran en faisant défiler : arrêtées, comme sur iPhone. Avant, elles tournaient sans être vues.
+  const onScreen = new IntersectionObserver((all) => all.forEach((x) => x.target.classList.toggle("unseen", !x.isIntersecting)));
+  const watched = (el) => { onScreen.observe(el); return el; };
+  const flowPulse = () => watched(h("div", { class: "flow-pulse", "aria-hidden": "true" }, FLOW_BUBBLES.map(([w, ht, d, delay], i) =>
+    h("i", { style: `--w:${w};--h:${ht};--d:${d}s;--delay:${delay}s;--rest:${((i === 3 ? 0.6 : 1) * w / ht).toFixed(3)}` }))));
 
   // Change à chaque lecture demandée : l'échec d'une demande dépassée (Flow lent, puis un autre titre) n'affiche plus de
   // message pour une action abandonnée.
@@ -2460,11 +2466,29 @@ function start() {
     refreshFullHeart();
   }
   // ---- « Je n'aime pas », en Flow : titre suivant tout de suite, et Deezer ne recommande plus ce titre, ou cet artiste.
-  const disliked = new Set(); // titres refusés depuis l'ouverture de la fenêtre
+  // Titres refusés : toute la liste est partagée avec la fenêtre de l'icône par le stockage (elle est recréée à chaque ouverture ou
+  // presque). Avant, seul le dernier refus passait : son pouce restait éteint sur un titre refusé ici, et un clic le refusait encore.
+  const disliked = new Set();
+  function readDisliked() {
+    disliked.clear();
+    try { for (const id of JSON.parse(localStorage.getItem("flow_bans")) || []) disliked.add(id); } catch { /* ignoré */ }
+  }
+  readDisliked();
+  function markDisliked(id, on) {
+    readDisliked();
+    if (on) disliked.add(id); else disliked.delete(id);
+    try { localStorage.setItem("flow_bans", JSON.stringify([...disliked])); } catch { /* ignoré */ }
+    paintDislike();
+  }
+  function clearDisliked() {
+    disliked.clear();
+    try { localStorage.removeItem("flow_bans"); } catch { /* ignoré */ }
+  }
   function paintDislike() {
-    const b = $("fdislike");
-    b.classList.toggle("on", !!current && disliked.has(current.id));
-    b.disabled = !(current?.id > 0); // MP3 importé
+    for (const b of [$("fdislike"), $("bdislike")]) {
+      b.classList.toggle("on", !!current && disliked.has(current.id));
+      b.disabled = !(current?.id > 0); // MP3 importé
+    }
   }
   let refusing = false; // double-clic : refus et annulation partaient ensemble, sans ordre garanti chez Deezer
   // Revenu sur le titre, un second clic annule le refus.
@@ -2472,14 +2496,13 @@ function start() {
     if (refusing) return;
     refusing = true;
     const banned = !disliked.has(t.id);
-    const mark = (on) => { if (on) disliked.add(t.id); else disliked.delete(t.id); paintDislike(); };
-    mark(banned);
+    markDisliked(t.id, banned);
     // Flow déjà passé au titre suivant pendant que le menu était ouvert : rien à sauter.
     if (banned && current?.id === t.id) invoke("next").catch(err);
     try {
       await invoke("ban", { id: t.id, artist: false, banned });
       toast(banned ? tr("Flow ne proposera plus ce titre") : tr("Flow pourra reproposer ce titre"));
-    } catch (e) { mark(!banned); err(e); }
+    } catch (e) { markDisliked(t.id, !banned); err(e); }
     refusing = false;
   }
   const creditedArtists = (t) => {
@@ -2711,6 +2734,9 @@ function start() {
     const close = openDialog(tr("Ranger les titres"), list, { actions: [save], stay: moved });
   }
 
+  // Titre en cours : sa pochette assombrie et une petite vague à la couleur du thème, comme sur iPhone (figée en pause).
+  const playingMark = () => watched(h("span", { class: "hist-on" }, h("span", { class: "eq wave" + (anchor && anchor.playing ? "" : " paused") }, h("i"), h("i"), h("i"), h("i"), h("i"))));
+
   function trackListBox(tracks, queue, onPick, extra, from = null, pick = null) {
     return h("div", { class: "tracks", role: "list" }, tracks.map((t) => {
       const off = unavailable(t);
@@ -2738,7 +2764,7 @@ function start() {
         oncontextmenu: (e) => showMenu(e, menu()) },
         h("div", { class: "t-art" },
           h("img", { src: trackCover(t) ?? FALLBACK_COVER, alt: "", loading: "lazy" }),
-          iconEl("play", "t-play")),
+          iconEl("play", "t-play"), current?.id === t.id ? playingMark() : null),
         h("div", { style: "min-width:0" }, h("div", { class: t.explicit ? "tt with-xp" : "tt" }, h("span", {}, t.title), explicitMark(t)), h("div", { class: "ts" }, off ? unavailableLabel(t) : `${t.artist} · ${t.album}`)),
         h("span", { class: "tdate", title: t.release_date ? tr("Date de sortie : {0}", t.release_date) : "" }, fmtDate(t.release_date)),
         h("span", { class: "td" }, fmt(t.duration_s * 1000)),
@@ -2750,6 +2776,8 @@ function start() {
   // Seulement les lignes concernées : celles qui montrent « pause » et celles du titre en cours. Avant, toutes les lignes
   // de la page étaient parcourues, plusieurs fois par changement de titre ou par pause (une liste de 3 000 titres).
   function refreshRowIcons() {
+    // Vague ajoutée à la ligne qui devient celle du titre en cours, et seulement à elle (jusqu'à 3 000 lignes dans la page).
+    document.querySelectorAll(".track.active > .t-art:not(:has(.hist-on))").forEach((a) => a.append(playingMark()));
     const playingId = current && anchor && anchor.playing ? current.id : null;
     document.querySelectorAll('.track .t-play[data-icon="pause"]').forEach((ico) => {
       if (Number(ico.closest(".track").dataset.tid) !== playingId) setIcon(ico, "play");
@@ -3267,11 +3295,6 @@ function start() {
       return [cards.length ? shelf(tr("Artistes, albums et playlists"), cards, "", false, remember) : null,
         tracks.length ? h("section", { class: "shelf fade-in" }, h("h2", {}, tr("Titres")), trackList(tracks, tracks, remember, null, { name: tr("Bibliothèque"), ctx: null })) : null].filter(Boolean);
     };
-    // Sans recherche en cours : une rangée de l'accueil déjà reçue (rien n'est demandé). Avant, une page vide.
-    const ideas = () => {
-      const g = ["genres", "new-releases", "playlists-for-you"].map((k) => recoSections?.find((s) => s.kind === k && s.items.length)).find(Boolean);
-      return g ? [shelf(g.title, g.items)] : [];
-    };
     let timer;
     // Historique : ce sur quoi on a cliqué (titre, album, artiste, playlist) et les recherches validées par Entrée ; stocké sur cet appareil.
     const histKey = (e) => (e.t === "q" ? `q:${e.q.toLowerCase()}` : e.t === "track" ? `t:${e.track.id}` : `c:${itemKey(e.c)}`);
@@ -3287,7 +3310,7 @@ function start() {
     const showHist = () => {
       // Podcast cherché avant, option éteinte : pas affiché (gardé pour quand elle sera rallumée).
       const items = readHist().filter((e) => podcastsOn || !(e.t === "card" && e.c && e.c.kind === "podcast"));
-      if (!items.length) { out.replaceChildren(...ideas()); return; }
+      if (!items.length) { out.replaceChildren(); return; }
       const rows = items.map((e) => {
         const k = histKey(e);
         const thumb = e.t === "q" ? iconEl("clock", "hist-ic")
@@ -3304,7 +3327,7 @@ function start() {
         // Titre en cours : marqué sur sa pochette (assombrie, barres animées), comme dans la file.
         const isCur = e.t === "track" && current && current.id === e.track.id;
         const art = e.t !== "track" ? thumb : h("span", { class: "hist-art" }, thumb,
-          h("span", { class: "hist-on" }, h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused") }, h("i"), h("i"), h("i"))));
+          playingMark());
         return h("div", { class: "hist-row" + (isCur ? " active" : ""), "data-tid": e.t === "track" ? e.track.id : null, oncontextmenu: ctx },
           h("button", { class: "hist-item", onclick: () => {
             if (e.t === "q") { remember(e); input.value = e.q; run(); input.focus(); }
@@ -3316,7 +3339,7 @@ function start() {
       out.replaceChildren(h("section", { class: "shelf fade-in hist" },
         h("div", { class: "hist-head" }, h("h2", {}, tr("Récents")),
           h("button", { class: "hist-clear", onclick: clearHist }, tr("Tout effacer"))),
-        h("div", { class: "hist-rows" }, ...rows)), ...ideas());
+        h("div", { class: "hist-rows" }, ...rows)));
     };
     // « Tout effacer » : les lignes partent l'une après l'autre, très vite, comme sur l'iPhone. Avant, tout le bloc
     // disparaissait d'un coup. Une recherche tapée entre-temps garde ses résultats.
@@ -3452,7 +3475,7 @@ function start() {
       },
       onclick: () => { if (off) return; current && current.id === t.id ? togglePlay() : onPlay(); },
       oncontextmenu: (e) => showMenu(e, trackMenu(t, playFrom)) },
-      h("div", { class: "t-art" }, h("img", { src: t.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy" }), iconEl("play", "t-play")),
+      h("div", { class: "t-art" }, h("img", { src: t.cover_url ?? FALLBACK_COVER, alt: "", loading: "lazy" }), iconEl("play", "t-play"), current?.id === t.id ? playingMark() : null),
       h("div", { style: "min-width:0" }, h("div", { class: "tt" }, t.title), h("div", { class: "ts ep-state", "data-pod": pod ? "1" : null }, episodeSub(t, pod))),
       h("span", { class: "tdate" }),
       h("span", { class: "td" }, fmt(t.duration_s * 1000)),
@@ -4537,7 +4560,7 @@ function start() {
     if (first) requestAnimationFrame(() => { const x = previewMs; previewMs = null; if (x !== null) invoke("seek_preview", { ms: x }).catch(() => {}); });
   };
   const barW = { dock: 0, full: 0 };
-  let timeTimer = null, hiddenDoc = false, bgMode = false;
+  let timeTimer = null, hiddenDoc = false, covered = false, bgMode = false; // covered : fenêtre recouverte par une autre (Windows, dit par Rust)
   let recoStale = false; // écoute reçue fenêtre cachée ou grand lecteur ouvert : accueil et dernières écoutes à relire au retour
   function refreshStale() {
     if (!recoStale || bgMode || !$("full").hidden) return;
@@ -4605,7 +4628,7 @@ function start() {
     if (anchor.playing && !bgMode) startTimer(); else stopTimer();
   }
   function setBg() {
-    const on = minimized || hiddenDoc;
+    const on = minimized || hiddenDoc || covered;
     if (on === bgMode) return;
     bgMode = on;
     document.documentElement.classList.toggle("bg", on);
@@ -4726,6 +4749,8 @@ function start() {
   }
   // La fenêtre flottante de l'icône peut changer ces réglages : on suit (l'événement « storage » vient des autres fenêtres).
   window.addEventListener("storage", (e) => {
+    if (e.key === "open_flow_styles") { askedFlowStyles(); return; }
+    if (e.key === "flow_bans") { readDisliked(); paintDislike(); return; } // « Je n'aime pas » dans la fenêtre de l'icône
     if (e.key !== "shuffle" && e.key !== "repeat") return;
     try {
       shuffle = localStorage.getItem("shuffle") === "1";
@@ -5018,7 +5043,7 @@ function start() {
       iconEl("grip", "grip"),
       h("img", { src: trackCover(t) ?? FALLBACK_COVER, alt: "", loading: "lazy", decoding: "async" }),
       h("div", { style: "min-width:0" }, h("div", { class: t.explicit ? "qt with-xp" : "qt" }, h("span", {}, t.title), explicitMark(t)), h("div", { class: "qs" }, t.artist)),
-      isCur ? h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused"), "aria-label": tr("En cours de lecture") }, h("i"), h("i"), h("i"))
+      isCur ? watched(h("span", { class: "eq" + (anchor && anchor.playing ? "" : " paused"), "aria-label": tr("En cours de lecture") }, h("i"), h("i"), h("i")))
         : h("span", { class: "qd" }, fmt(t.duration_s * 1000)));
     if (!isCur) {
       const x = h("button", { class: "icon-btn qx", "aria-label": tr("Retirer de la file"), onclick: (e) => { e.stopPropagation(); queueRemove(i, t.id); } });
@@ -5618,7 +5643,7 @@ function start() {
       setGroup("Session",
         setRow("refresh", tr("Vérifier la connexion"), h("button", { class: "btn glass", onclick: async () => {
           sessionCheck = tr("Vérification…"); repaint();
-          try { const info = await invoke("auto_login", { verify: true }); if (info) { refreshSession(info); sessionCheck = tr("Session valide"); loadProfiles(); } else { closeSettings(); showLogin(tr("Session expirée : reconnecte-toi.")); return; } }
+          try { const info = await invoke("auto_login", { verify: true }); if (info) { refreshSession(info); sessionCheck = tr("Session valide"); loadProfiles(); } else { closeSettings(); showLogin(() => tr("Session expirée : reconnecte-toi.")); return; } }
           catch (e) { sessionCheck = tr("Échec : {0}", friendly(e)); } // avant : message technique brut (« http: error sending request… »)
           if (document.getElementById("settings")) settingsPaint?.();
         } }, tr("Vérifier"))),
@@ -5869,7 +5894,7 @@ function start() {
           if (items.length) row.remove(); else draw(list);
           try {
             await invoke("ban", { id: it.id, artist, banned: false });
-            if (!artist && disliked.delete(it.id)) paintDislike();
+            if (!artist) markDisliked(it.id, false);
           } catch (e) { items.splice(place, 0, it); draw(list); err(e); }
         };
         return row;
@@ -5886,6 +5911,14 @@ function start() {
     };
     openDialog(tr("Titres et artistes refusés"), body);
     load();
+  }
+
+  // « Personnaliser Flow » touché dans la fenêtre de l'icône, qui ouvre aussi cette fenêtre-ci. Lu également au démarrage : sur Mac,
+  // la fenêtre fermée est recréée. Demande de plus de 30 s : oubliée.
+  function askedFlowStyles() {
+    let at = 0;
+    try { at = Number(localStorage.getItem("open_flow_styles")); if (at) localStorage.removeItem("open_flow_styles"); } catch { /* ignoré */ }
+    if (Date.now() - at < 30000 && !document.getElementById("modal")) openFlowStyles();
   }
 
   // « Personnaliser Flow », comme dans l'app Deezer : styles inclus (à allumer ou couper) et styles proposés. Rien n'est enregistré
@@ -6392,9 +6425,9 @@ function start() {
   $("volume").oninput = $("fvolume").oninput = onVolumeInput;
   document.addEventListener("click", (e) => { if (!e.target.closest(".vol-pop")) closeVolPop(); });
   $("fheart").onclick = () => current && toggleLike(current.id, current);
-  $("fdislike").onclick = () => current && toggleDislike(current);
-  $("fflow").onclick = openFlowStyles;
-  $("fdislike").oncontextmenu = (e) => showMenu(e, [{ note: tr("Ne plus recommander") }, ...refuseArtists(current)]);
+  $("fdislike").onclick = $("bdislike").onclick = () => current && toggleDislike(current);
+  $("fflow").onclick = $("bflow").onclick = openFlowStyles;
+  $("fdislike").oncontextmenu = $("bdislike").oncontextmenu = (e) => showMenu(e, [{ note: tr("Ne plus recommander") }, ...refuseArtists(current)]);
   // Ouverture/fermeture animées. Avec les View Transitions (Chromium/WebView2), la pochette et le titre
   // de la barre du bas se transforment en ceux du lecteur ; sinon, repli sur des transitions CSS.
   const canMorph = typeof document.startViewTransition === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -6543,16 +6576,16 @@ function start() {
 
   $("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("login-msg").textContent = tr("Connexion…");
+    $("login-msg").textContent = english(() => tr("Connexion…"));
     try { showApp(await invoke("login_with_arl", { arl: $("arl").value })); $("arl").value = ""; }
-    catch (e2) { showLogin(friendly(e2)); }
+    catch (e2) { showLogin(() => friendly(e2)); }
   });
   $("web-login").onclick = async () => {
     const b = $("web-login");
     b.disabled = true;
-    $("login-msg").textContent = tr("Connecte-toi dans la fenêtre Deezer…");
+    $("login-msg").textContent = english(() => tr("Connecte-toi dans la fenêtre Deezer…"));
     try { showApp(await invoke("login_with_web")); }
-    catch (e) { showLogin(friendly(e)); }
+    catch (e) { showLogin(() => friendly(e)); }
     finally { b.disabled = false; }
   };
   $("quit-app").onclick = async () => {
@@ -6570,7 +6603,7 @@ function start() {
     forgetLastSession();
     forgetAccountLocalData();
     try { await invoke("logout"); } catch (e) { err(e); }
-    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); disliked.clear(); showLogin(); }
+    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); clearDisliked(); showLogin(); }
 
   // Déconnexion : rien du compte ne reste sur cet ordinateur, comme sur iPhone : éléments épinglés à l'accueil, ordre de la
   // Bibliothèque, historique de recherche, noms et pochettes choisis ici. Avant, le compte suivant les retrouvait.
@@ -6695,6 +6728,8 @@ function start() {
       minimized = !!e.payload; setBg(); lyricsCatchUp();
       if (!minimized) { autoUpdate(); if (!IS_MAC) checkHandsFree(); }
     });
+    on("window://covered", (e) => { covered = !!e.payload; setBg(); });
+    window.addEventListener("focus", () => { covered = false; setBg(); }); // de retour devant : sans attendre Rust (1 s au plus)
     // Barre déplacée dans le mini-lecteur sans relâcher : la nôtre suit en direct (le son, lui, ne saute qu'au relâchement).
     on("player://seek-preview", (e) => {
       const { ms, src } = e.payload;
@@ -6740,7 +6775,7 @@ function start() {
     await invoke("subscribe_progress", { onProgress: ch });
 
     // Filet de sécurité : si la reconnexion automatique ne répond pas, on ne reste pas sur l'écran de chargement.
-    setTimeout(() => { if (!$("splash").hidden) showLogin(tr("Le démarrage prend plus de temps que prévu. Vérifie ta connexion internet, puis reconnecte-toi.")); }, 25000);
+    setTimeout(() => { if (!$("splash").hidden) showLogin(() => tr("Le démarrage prend plus de temps que prévu. Vérifie ta connexion internet, puis reconnecte-toi.")); }, 25000);
     let copy = null;
     try {
       uiReopened = await invoke("ui_reopened");
@@ -6761,14 +6796,14 @@ function start() {
       }
       const info = await invoke("auto_login");
       await coversReady; // pochettes choisies ici : prêtes avant le premier affichage
-      if (!info) { clearStartupCopy(); showLogin(known ? tr("Session expirée : reconnecte-toi.") : ""); }
+      if (!info) { clearStartupCopy(); showLogin(() => known ? tr("Session expirée : reconnecte-toi.") : ""); }
       else if (!copy || info.user_id !== copy.user) showApp(info);
       else refreshSession(info); // déjà affichée sur sa copie
     }
     catch (e) {
       // Lancée sur sa copie mais Deezer injoignable : l'app reste ouverte dessus ; tout se recharge au retour du réseau.
       if (copy) return syncProgress();
-      showLogin(friendly(e));
+      showLogin(() => friendly(e));
       // Le réseau est revenu pendant ce démarrage raté : la session enregistrée est rouverte maintenant.
       if (missedOnline) { missedOnline = false; window.dispatchEvent(new Event("online")); }
     }

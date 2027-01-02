@@ -14,21 +14,21 @@
   <!-- Démarrage : juste le logo pendant la reconnexion automatique (la page de connexion n'apparaît que si elle est nécessaire) -->
   <section id="splash" class="center-screen" aria-label="Chargement"><div class="launch-heart" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></section>
 
-  <!-- Connexion -->
-  <section id="login" class="center-screen" hidden>
-    <img class="logo" src="logo.png" alt="" width="128" height="128" />
-    <h1>Deezer Lite</h1>
-    <p class="sub">Connecte-toi pour retrouver ta musique.</p>
-    <button id="web-login" class="btn primary big">Se connecter avec Deezer</button>
-    <p class="hint">Une fenêtre Deezer s'ouvre. L'application ne voit jamais ton mot de passe.</p>
-    <details>
-      <summary>Coller l'arl à la main</summary>
-      <form id="login-form">
-        <input id="arl" type="password" autocomplete="off" spellcheck="false" placeholder="arl" />
-        <button type="submit" class="btn glass">Valider</button>
-      </form>
-    </details>
-    <p id="login-msg" class="hint" role="status"></p>
+  <!-- Connexion : toujours en anglais, quelle que soit la langue de l'app -->
+  <section id="login" class="center-screen" lang="en" hidden>
+    <div class="login-box">
+      <h1>Log in</h1>
+      <p class="hint">Deezer opens in its own window. This app never sees your password.</p>
+      <button id="web-login" class="btn primary">Continue with Deezer</button>
+      <p id="login-msg" class="hint" role="status"></p>
+      <details>
+        <summary>Use an arl cookie<span data-icon="chevron-down"></span></summary>
+        <form id="login-form">
+          <input id="arl" type="password" autocomplete="off" spellcheck="false" placeholder="arl" aria-label="arl" />
+          <button type="submit" class="btn glass">Log in</button>
+        </form>
+      </details>
+    </div>
   </section>
 
   <!-- Application -->
@@ -56,12 +56,14 @@
       <div class="dock-mid">
         <div class="transport">
           <button id="repeat" class="icon-btn mode" aria-label="Répéter" data-icon="repeat"></button>
+          <button id="bdislike" class="icon-btn mode" title="Clic droit : refuser l'artiste" aria-label="Je n'aime pas" data-icon="thumb-down"></button>
           <button id="jback" class="icon-btn" aria-label="Reculer de 15 secondes" title="Reculer de 15 secondes" data-icon="back-15" hidden></button>
           <button id="prev" class="icon-btn" aria-label="Précédent" data-icon="skip-back"></button>
           <button id="toggle" class="play-btn" aria-label="Lecture / pause" data-icon="play"></button>
           <button id="next" class="icon-btn" aria-label="Suivant" data-icon="skip-forward"></button>
           <button id="jfwd" class="icon-btn" aria-label="Avancer de 30 secondes" title="Avancer de 30 secondes" data-icon="forward-30" hidden></button>
           <button id="shuffle" class="icon-btn mode" aria-label="Aléatoire" aria-pressed="false" data-icon="shuffle"></button>
+          <button id="bflow" class="icon-btn mode" aria-label="Personnaliser Flow" title="Personnaliser Flow" data-icon="wand"></button>
         </div>
         <div class="seek">
           <span id="cur">0:00</span>

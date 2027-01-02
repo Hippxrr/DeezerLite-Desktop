@@ -65,6 +65,8 @@ const ICONS = {
   shuffle: ["line", '<defs><mask id="__ID__" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M3 17C10.5 17 11.5 7 17.5 7" stroke="#000" stroke-width="5" fill="none"><animate attributeName="d" values="M3 17C10.5 17 11.5 7 17.5 7;M3 12C10.5 12 11.5 7 17.5 7;M3 17.6C10.5 17.6 11.5 7 17.5 7;M3 16.8C10.5 16.8 11.5 7 17.5 7;M3 17C10.5 17 11.5 7 17.5 7" dur=".66s" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;.24;.6;.8;1" keySplines=".4 0 .6 1;.3 0 .4 1;.4 0 .6 1;.4 0 .6 1"/><animate attributeName="stroke-opacity" values="1;0;1;1;1" dur=".66s" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;.24;.6;.8;1" keySplines=".4 0 .6 1;.3 0 .4 1;.4 0 .6 1;.4 0 .6 1"/></path></mask></defs><path mask="url(#__ID__)" d="M3 7C10.5 7 11.5 17 17.5 17"><animate attributeName="d" values="M3 7C10.5 7 11.5 17 17.5 17;M3 12C10.5 12 11.5 17 17.5 17;M3 6.4C10.5 6.4 11.5 17 17.5 17;M3 7.2C10.5 7.2 11.5 17 17.5 17;M3 7C10.5 7 11.5 17 17.5 17" dur=".66s" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;.24;.6;.8;1" keySplines=".4 0 .6 1;.3 0 .4 1;.4 0 .6 1;.4 0 .6 1"/></path><path class="fh" d="M21.2 17 16.6 13.4v7.2z"/><path d="M3 17C10.5 17 11.5 7 17.5 7"><animate attributeName="d" values="M3 17C10.5 17 11.5 7 17.5 7;M3 12C10.5 12 11.5 7 17.5 7;M3 17.6C10.5 17.6 11.5 7 17.5 7;M3 16.8C10.5 16.8 11.5 7 17.5 7;M3 17C10.5 17 11.5 7 17.5 7" dur=".66s" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;.24;.6;.8;1" keySplines=".4 0 .6 1;.3 0 .4 1;.4 0 .6 1;.4 0 .6 1"/></path><path class="fh" d="M21.2 7 16.6 3.4v7.2z"/>'],
   repeat: ["line", '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>'],
   "repeat-1": ["line", '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/>'],
+  "thumb-down": ["line", '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>'],
+  wand: ["line", '<path d="m21.6 3.6-1.3-1.2a1.2 1.2 0 0 0-1.7 0L2.4 18.6a1.2 1.2 0 0 0 0 1.7l1.3 1.3a1.2 1.2 0 0 0 1.7 0L21.6 5.4a1.2 1.2 0 0 0 0-1.8"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>'],
   x: ["line", '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'],
   power: ["line", '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>'],
   "external-link": ["line", '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'],
@@ -198,6 +200,8 @@ $("repeat").onclick = () => {
 window.addEventListener("storage", (e) => {
   if (e.key === "theme") { applyTheme(); return; }
   if (e.key === "explicit") { applyExplicit(); return; }
+  if (e.key === "flow_on") { applyFlow(); return; }
+  if (e.key === "flow_bans") { readDisliked(); paintDislike(); return; }
   if (e.key !== "shuffle" && e.key !== "repeat") return;
   try {
     shuffle = localStorage.getItem("shuffle") === "1";
@@ -213,6 +217,45 @@ function applyExplicit() {
 }
 applyExplicit();
 
+// Flow en cours : « Je n'aime pas » et « Personnaliser Flow » à la place de répéter et mélanger, comme dans le grand lecteur (mêmes
+// règles dans style.css). Avant, ces deux boutons restaient affichés ici, sans effet sur le Flow.
+function applyFlow() {
+  try { document.documentElement.classList.toggle("flow-on", localStorage.getItem("flow_on") === "1"); } catch { /* ignoré */ }
+}
+applyFlow();
+const disliked = new Set();
+let refusing = false; // double-clic : voir `toggleDislike` dans main.js
+// Même liste que la fenêtre principale (voir `readDisliked` dans main.js).
+function readDisliked() {
+  disliked.clear();
+  try { for (const id of JSON.parse(localStorage.getItem("flow_bans")) || []) disliked.add(id); } catch { /* ignoré */ }
+}
+readDisliked();
+function markDisliked(id, on) {
+  readDisliked();
+  if (on) disliked.add(id); else disliked.delete(id);
+  try { localStorage.setItem("flow_bans", JSON.stringify([...disliked])); } catch { /* ignoré */ }
+  paintDislike();
+}
+function paintDislike() {
+  $("fdislike").classList.toggle("on", disliked.has(trayTrackId));
+  $("fdislike").disabled = !(trayTrackId > 0);
+}
+// Fait ici, pas par la fenêtre principale : sur Mac, elle peut être fermée. Elle suit par le stockage partagé.
+$("fdislike").onclick = async () => {
+  if (refusing || !(trayTrackId > 0)) return;
+  refusing = true;
+  const id = trayTrackId, banned = !disliked.has(id);
+  markDisliked(id, banned);
+  if (banned) invoke("next").catch(() => {});
+  try { await invoke("ban", { id, artist: false, banned }); } catch { markDisliked(id, !banned); }
+  refusing = false;
+};
+$("fflow").onclick = () => {
+  try { localStorage.setItem("open_flow_styles", String(Date.now())); } catch { /* ignoré */ }
+  invoke("open_main");
+};
+
 let trayTrackId = null;
 function setTrack(t) {
   hasTrack = !!t;
@@ -224,6 +267,7 @@ function setTrack(t) {
   const id = t ? t.id : null;
   localCover(t).then((own) => { if (own && trayTrackId === id) $("cover").src = own; });
   trayTrackId = id;
+  paintDislike();
   document.querySelector(".controls").classList.toggle("off", !hasTrack);
   if (!t) { anchor = null; paintSeek(0); } else paintSeek();
   syncSeekTimer();

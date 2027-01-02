@@ -249,6 +249,65 @@ pub fn small_icon_size() -> u32 {
     16
 }
 
+/// Fenêtre qu'on ne voit nulle part : entièrement recouverte par d'autres, ou sur un autre bureau virtuel. WebView2 ne le dit pas à la
+/// page (elle se croit visible), contrairement au moteur web de macOS. Dans le doute, `false` : une animation continue pour rien,
+/// plutôt qu'une page figée sous les yeux. Mêmes règles que Chrome pour les fenêtres qui laissent voir à travers.
+#[cfg(windows)]
+pub fn window_covered(hwnd: *mut c_void) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgnIndirect, DeleteObject, GetWindowRgnBox, SetRectRgn, NULLREGION, RGN_AND, RGN_DIFF};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY: lectures seules ; une fenêtre fermée entre-temps fait échouer l'appel, sans plus. Les régions sont rendues à la fin.
+    unsafe {
+        let cloaked = |w: HWND| {
+            let mut v = 0u32;
+            DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&mut v as *mut u32).cast(), 4) == 0 && v != 0
+        };
+        // Bords visibles, sans l'ombre ni les marges invisibles de redimensionnement.
+        let bounds = |w: HWND| {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            (DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut r as *mut RECT).cast(), size_of::<RECT>() as u32) == 0).then_some(r)
+        };
+        let opaque = |w: HWND| {
+            let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            let (mut key, mut alpha, mut flags) = (0, 0, 0);
+            let mut region = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            IsWindowVisible(w) != 0 && IsIconic(w) == 0 && style & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) == 0
+                && (style & WS_EX_LAYERED == 0 || GetLayeredWindowAttributes(w, &mut key, &mut alpha, &mut flags) != 0 && flags == LWA_ALPHA && alpha == 255)
+                && GetWindowRgnBox(w, &mut region) == 0 && !cloaked(w)
+        };
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || GetForegroundWindow() == hwnd {
+            return false; // cachée ou réduite : la page le sait déjà
+        }
+        if cloaked(hwnd) {
+            return true;
+        }
+        let Some(mine) = bounds(hwnd) else { return false };
+        // Ce qui dépasse des écrans ne se voit pas non plus.
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (seen, other) = (CreateRectRgnIndirect(&mine), CreateRectRgnIndirect(&mine));
+        SetRectRgn(other, x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        CombineRgn(seen, seen, other, RGN_AND);
+        let mut covered = false;
+        // De la fenêtre juste au-dessus jusqu'à celle du dessus. Nombre limité : l'ordre peut changer pendant la lecture.
+        let mut w = GetWindow(hwnd, GW_HWNDPREV);
+        for _ in 0..2000 {
+            if w.is_null() || covered {
+                break;
+            }
+            if let Some(r) = opaque(w).then(|| bounds(w)).flatten() {
+                SetRectRgn(other, r.left, r.top, r.right, r.bottom);
+                covered = CombineRgn(seen, seen, other, RGN_DIFF) == NULLREGION;
+            }
+            w = GetWindow(w, GW_HWNDPREV);
+        }
+        DeleteObject(seen);
+        DeleteObject(other);
+        covered
+    }
+}
+
 // ------------------------------------------------------------ volume principal du système
 
 /// Volume principal du système (0.0 à 1.0) ; `None` si indisponible. Windows : Core Audio (périphérique de lecture par défaut) ;
@@ -689,5 +748,55 @@ mod volume_tests {
         }
         assert!(set_system_volume(original));
         assert!(CALLS.load(Ordering::SeqCst) > 0, "aucune notification de volume");
+    }
+
+    /// De vraies petites fenêtres, montrées une seconde en haut à gauche : à lancer à la main (`--ignored`).
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_window_is_covered_only_when_nothing_of_it_shows() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: fenêtres de ce test, créées, déplacées et détruites sur ce fil.
+        unsafe {
+            let open = |style: u32, x, w| {
+                let h = CreateWindowExW(style | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), WS_POPUP, x, 40, w, 120,
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+                h
+            };
+            let mine = open(0, 40, 200);
+            let now = |what: &str, want: bool| {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                assert_eq!(window_covered(mine), want, "{what}");
+            };
+            now("seule", false);
+            let over = open(0, 140, 200);
+            now("à moitié recouverte", false);
+            let left = open(0, 40, 100);
+            now("recouverte par deux fenêtres côte à côte", true);
+            SetWindowPos(left, std::ptr::null_mut(), 40, 40, 90, 120, SWP_NOZORDER | SWP_NOACTIVATE);
+            now("une bande de 10 pixels visible", false);
+            ShowWindow(left, SW_HIDE);
+            SetWindowPos(over, std::ptr::null_mut(), 30, 30, 260, 160, SWP_NOZORDER | SWP_NOACTIVATE);
+            now("recouverte par une plus grande", true);
+            SetWindowLongW(over, GWL_EXSTYLE, GetWindowLongW(over, GWL_EXSTYLE) | WS_EX_LAYERED as i32);
+            SetLayeredWindowAttributes(over, 0, 128, LWA_ALPHA);
+            now("par une fenêtre transparente", false);
+            SetLayeredWindowAttributes(over, 0, 255, LWA_ALPHA);
+            now("la même, opaque", true);
+            SetWindowPos(mine, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            now("repassée devant", false);
+            SetWindowPos(over, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            now("de nouveau derrière", true);
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                window_covered(mine);
+            }
+            println!("durée d'un contrôle : {:?}", start.elapsed() / 200);
+            for h in [mine, over, left] {
+                DestroyWindow(h);
+            }
+        }
     }
 }

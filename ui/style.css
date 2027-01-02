@@ -82,13 +82,23 @@ input[type=password], input[type=search], input[type=text], input:not([type]) { 
   #splash.p1 { opacity: 0; }
   #splash.p1 .launch-heart i, #splash.p2 .launch-heart i { transform: none; }
 }
-.logo { width: 128px; height: 128px; border-radius: 29px; object-fit: cover; box-shadow: 0 22px 54px color-mix(in srgb, var(--accent) 50%, transparent); user-select: none; -webkit-user-drag: none; }
-h1 { font-size: 44px; margin: 8px 0 0; letter-spacing: -.02em; }
-.sub { color: var(--muted); font-size: 18px; margin: 0 0 13px; }
 .hint { color: var(--muted); font-size: 13px; margin: 0; }
-details { color: var(--muted); }
-summary { cursor: pointer; padding: 5px; }
-#login-form { display: flex; gap: 8px; margin-top: 8px; }
+/* Aligné à gauche, comme les pages de l'app. Avant : une grosse icône, le nom de l'app et tout au centre. */
+.login-box { width: min(360px, 100%); display: flex; flex-direction: column; align-items: stretch; text-align: left; }
+.login-box h1 { margin: 0 0 var(--f3); font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+.login-box .hint { font-size: 14px; line-height: 1.45; }
+#web-login { margin-top: var(--f5); }
+#login .btn:hover { transform: none; }
+#web-login:hover { background: rgba(255, 255, 255, .88); }
+#web-login:disabled { opacity: .5; }
+#login-msg:not(:empty) { margin-top: var(--f4); }
+#login details { margin-top: var(--f5); padding-top: var(--f4); border-top: 1px solid var(--line); }
+#login summary { display: flex; align-items: center; justify-content: space-between; padding: var(--f2) 0; list-style: none; font-size: 14px; color: var(--muted); cursor: pointer; }
+#login summary:hover { color: var(--fg); }
+#login summary span { display: flex; transition: transform .2s var(--ease); }
+#login details[open] summary span { transform: rotate(180deg); }
+#login-form { display: flex; gap: var(--f3); margin-top: var(--f3); }
+#login-form input { flex: 1; min-width: 0; }
 
 /* ---- Cadre : barre latérale, puis la page et le mini lecteur */
 #app { height: 100%; position: relative; display: flex; }
@@ -827,8 +837,19 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 /* Titre en cours dans l'historique : pochette assombrie et barres animées, comme dans la file. */
 .hist-art { position: relative; flex: none; display: flex; }
 .hist-on { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; border-radius: 8px; background: rgba(0, 0, 0, .5); }
-.hist-row.active .hist-on { display: flex; }
+:is(.hist-row, .track).active .hist-on { display: flex; }
 .hist-on .eq { padding-right: 0; }
+/* Vague : cinq barres centrées, de hauteurs différentes, qui ondulent l'une après l'autre. Survol d'une ligne : le bouton pause à sa
+   place, sur la même pochette assombrie. */
+.eq.wave { align-items: center; gap: 2.5px; height: 22px; }
+.eq.wave i { transform-origin: center; animation-name: wave; animation-duration: 1.1s; animation-delay: var(--d); }
+.wave i:nth-child(1) { height: 9px; --d: 0s; } .wave i:nth-child(2) { height: 16px; --d: -.88s; } .wave i:nth-child(3) { height: 22px; --d: -.66s; }
+.wave i:nth-child(4) { height: 14px; --d: -.44s; } .wave i:nth-child(5) { height: 8px; --d: -.22s; }
+@keyframes wave { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.45); } }
+html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i, html .flow-pulse.unseen i { animation-play-state: paused; }
+.track .hist-on { pointer-events: none; }
+.track.active .t-play { z-index: 1; background: none; }
+.track.active:is(:hover, :focus-visible) .wave, .picking .hist-on { opacity: 0; }
 .hist-txt { min-width: 0; }
 .hist-t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hist-s { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1221,8 +1242,8 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .artist-hero-text p { margin: var(--f2) 0 0; font-weight: 500; opacity: .85; }
 
 /* « Je n'aime pas » : seulement en Flow, à la place de répéter. */
-html:not(.flow-on) :is(#fdislike, #fflow) { display: none; }
-#fdislike.on .ic { fill: currentColor; }
+html:not(.flow-on) :is(#fdislike, #fflow, #bdislike, #bflow) { display: none; }
+:is(#fdislike, #bdislike).on .ic { fill: currentColor; }
 /* Titres et artistes refusés */
 .refused-box { width: min(560px, calc(100% - 48px)); }
 .refused { max-height: 56vh; overflow-y: auto; }
