@@ -2078,7 +2078,7 @@ function start() {
     } catch (e) { err(e); return false; } finally { deletingMp3.delete(t.id); }
   }
   const FLOW_CARD = { kind: "flow", id: 0, title: "Flow", subtitle: "", cover_url: null };
-  // Flow en cours : sa carte sur l'accueil le montre (petit nuage blanc animé pendant la lecture, en points en pause), et un
+  // Flow en cours : sa carte sur l'accueil le montre (même petite vague que le titre en cours des listes, voir `playingMark`), et un
   // appui dessus met en pause ou reprend au lieu de relancer un nouveau Flow. Suivi ici : chaque lecture passe par `askPlay`.
   let flowOn = false;
   const paintFlow = () => {
@@ -2086,14 +2086,9 @@ function start() {
     try { localStorage.setItem("flow_on", flowOn ? "1" : "0"); } catch { /* ignoré */ } // suivi par la fenêtre de l'icône (voir tray.js)
     paintSkips();
   };
-  // Sept bulles : largeur et hauteur (% de la pochette), durée et décalage de leur mouvement. En pause : des points, celle du
-  // milieu en ovale.
-  const FLOW_BUBBLES = [[4.5, 13, .46, -.1], [6.5, 21, .52, -.3], [8.5, 29, .44, -.2], [13, 38, .5, 0], [8.5, 29, .48, -.35], [6.5, 21, .42, -.15], [4.5, 13, .5, -.25]];
   // Vagues sorties de l'écran en faisant défiler : arrêtées, comme sur iPhone. Avant, elles tournaient sans être vues.
   const onScreen = new IntersectionObserver((all) => all.forEach((x) => x.target.classList.toggle("unseen", !x.isIntersecting)));
   const watched = (el) => { onScreen.observe(el); return el; };
-  const flowPulse = () => watched(h("div", { class: "flow-pulse", "aria-hidden": "true" }, FLOW_BUBBLES.map(([w, ht, d, delay], i) =>
-    h("i", { style: `--w:${w};--h:${ht};--d:${d}s;--delay:${delay}s;--rest:${((i === 3 ? 0.6 : 1) * w / ht).toFixed(3)}` }))));
 
   // Change à chaque lecture demandée : l'échec d'une demande dépassée (Flow lent, puis un autre titre) n'affiche plus de
   // message pour une action abandonnée.
@@ -2142,7 +2137,7 @@ function start() {
     const art = h("div", { class: "art" }, own ? h("img", { src: own, alt: "" }) : c.cover_url ? h("img", { src: c.cover_url, alt: "", loading: "lazy" })
       : c.kind === "loved" ? h("div", { class: "heart-art" }, iconEl("heart-fill")) : c.kind === "mp3" ? h("div", { class: "heart-art mp3-art" }, iconEl("music")) : c.kind === "podcasts" ? h("div", { class: "heart-art" }, iconEl("mic")) : c.kind === "flow" ? h("div", { class: "flow-art" }, iconEl("infinity"))
         : h("img", { src: FALLBACK_COVER, alt: "", loading: "lazy" }));
-    if (c.kind === "flow") art.append(flowPulse()); // montré seulement sur l'accueil, Flow en cours (voir style.css)
+    if (c.kind === "flow") art.append(playingMark()); // montré seulement sur l'accueil, Flow en cours (voir style.css)
     // Mix à pochette en mosaïque (md5 « a-b-c », composée par le serveur d'images de Deezer) : son nom est écrit sur la bande
     // unie du haut, comme dans l'app officielle. Avant, cette bande restait vide.
     if (!own && c.kind === "mix" && (c.cover_url?.split("/").slice(-2, -1)[0] ?? "").includes("-")) {
@@ -4705,7 +4700,6 @@ function start() {
   const currentPos = () => (anchor ? Math.min(anchor.position_ms + (anchor.playing ? Date.now() - anchor.sent_at_ms : 0), anchor.duration_ms || Infinity) : 0);
   const setPlayIcon = (playing) => {
     [$("toggle"), $("ftoggle")].forEach((b) => setIcon(b, playing ? "pause" : "play"));
-    document.documentElement.classList.toggle("flow-playing", playing); // nuage de la carte Flow animé ou en points
     $("full").classList.toggle("is-paused", !playing); // pochette réduite en pause, pleine taille en lecture
     // Barres animées du titre en cours dans la file : arrêtées en pause (avant, seulement au prochain affichage de la file).
     document.querySelectorAll("#queue-list .eq, .hist-on .eq").forEach((e) => e.classList.toggle("paused", !playing));
@@ -6059,6 +6053,7 @@ function start() {
     }
     return out;
   }
+  // Même fenêtre que sur iPhone (voir `UpdateNotice`).
   function showUpdate() {
     let release = () => {};
     const { version, notes } = update;
@@ -6066,13 +6061,12 @@ function start() {
       overlay.remove(); release();
       try { localStorage.setItem("update_told", JSON.stringify({ version, remind: Date.now() + 5 * 86400000 })); } catch { /* ignoré */ }
     };
-    const box = h("div", { class: "modal-box update-box", role: "dialog", "aria-label": tr("Mise à jour disponible"), tabindex: "-1" },
-      h("h3", {}, tr("Mise à jour disponible")),
-      h("p", { class: "update-ver" }, `${appVersion} → ${version}`),
+    const box = h("div", { class: "modal-box update-box", role: "dialog", "aria-label": tr("Mise à jour {0}", version), tabindex: "-1" },
+      h("div", {}, h("h3", {}, tr("Mise à jour {0}", version)), h("p", { class: "update-ver" }, tr("Tu as la version {0}", appVersion))),
       notes ? h("div", { class: "update-notes", tabindex: "0" }, noteLines(notes).map((l) => h("p", { class: l.kind }, l.text))) : null,
-      // Comme sur iPhone : en anglais pour tous, comme les nouveautés. La fenêtre reste ouverte, la mise à jour est encore là au retour.
+      // En anglais pour tous, comme les nouveautés. La fenêtre reste ouverte, la mise à jour est encore là au retour.
       h("button", { type: "button", class: "update-discord", onclick: () => invoke("open_discord").catch(err) },
-        iconEl("discord"), h("span", {}, h("b", {}, "Join our Discord"), h("small", {}, "Feel free to drop by!")), iconEl("arrow-out")),
+        iconEl("discord"), h("span", {}, "Join our Discord"), iconEl("arrow-out")),
       h("div", { class: "modal-actions" },
         h("button", { type: "button", class: "btn glass", onclick: close }, tr("Plus tard")),
         h("button", { type: "button", class: "btn primary", onclick: () => { close(); invoke("open_update").catch(err); } }, tr("Mettre à jour"))));
@@ -6602,12 +6596,16 @@ function start() {
     pendingRestore = null;
     forgetLastSession();
     forgetAccountLocalData();
-    try { await invoke("logout"); } catch (e) { err(e); }
-    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear(); clearDisliked(); showLogin(); }
+    let failed = null; // dit une fois la page de connexion ouverte : en anglais, comme elle
+    try { await invoke("logout"); } catch (e) { logErr(e); failed = e; }
+    $("dock").hidden = true; current = null; $("full").classList.remove("open"); $("full").hidden = true; liked.clear();
+    showLogin(() => (failed ? friendly(failed) : ""));
+  }
 
   // Déconnexion : rien du compte ne reste sur cet ordinateur, comme sur iPhone : éléments épinglés à l'accueil, ordre de la
   // Bibliothèque, historique de recherche, noms et pochettes choisis ici. Avant, le compte suivant les retrouvait.
   function forgetAccountLocalData() {
+    clearDisliked(); // avant, les titres refusés dans Flow restaient pour le compte suivant
     restoreNav = null; // page à rouvrir, déjà lue au lancement : c'est celle de l'ancien compte
     episodeProgress = {}; episodeSync = {}; episodeKey = null; // avancée des épisodes de podcast (ses clés sont effacées plus bas)
     try {

@@ -203,7 +203,7 @@ input[type=password], input[type=search], input[type=text], input:not([type]) { 
 /* ---- En-tête d'une playlist ou d'un album */
 .detail { display: grid; grid-template-columns: clamp(144px, 23cqw, 233px) minmax(0, 1fr); gap: var(--f6); align-items: end; padding: 0 0 var(--f3); }
 .detail img, .detail .ph { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-lg); box-shadow: 0 13px 34px rgba(0, 0, 0, .35); background: var(--glass); }
-.detail h1 { font-size: clamp(34px, 5.5cqw, 55px); font-weight: 750; margin: var(--f2) 0 var(--f3); line-height: 1.05; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding-bottom: .1em; }
+.detail h1 { font-size: clamp(34px, 5.5cqw, 55px); font-weight: 750; letter-spacing: -.02em; margin: var(--f2) 0 var(--f3); line-height: 1.05; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding-bottom: .1em; }
 .detail .hint { color: rgba(245, 245, 247, .75); font-size: 14px; }
 
 /* Liste de titres */
@@ -384,7 +384,6 @@ html[data-layout="borderless"] { --radius: 4px; --radius-lg: 6px; }
 .as-tiles .heart-art, .as-tiles .flow-art { font-size: calc(var(--tile) * .45); }
 .as-tiles .card-play { left: auto; aspect-ratio: auto; bottom: 0; width: 55px; }
 .as-tiles .card-play .play-btn { width: 34px; height: 34px; font-size: 16px; right: 13px; top: 50%; bottom: auto; margin-top: -17px; }
-html.flow-on .as-tiles .flow-art .ic, html.flow-on .as-grid .flow-art .ic { opacity: 0; }
 
 /* ---- Recherche */
 .searchbar { position: relative; max-width: 610px; padding: var(--f3) 0 var(--f3); }
@@ -426,7 +425,7 @@ button[data-icon] { cursor: pointer; }
 /* Aléatoire / répéter : gris quand éteints, l'icône prend la couleur d'accent quand ils sont actifs (comme sur iPhone) */
 .icon-btn.mode { color: var(--muted); transition: color .2s var(--ease), background .2s var(--ease); }
 .icon-btn.mode:hover { color: var(--fg); }
-.icon-btn.mode.active, .icon-btn.mode.active:hover { color: var(--accent-text); }
+.icon-btn.mode:is(.active, .on), .icon-btn.mode:is(.active, .on):hover { color: var(--accent-text); }
 
 /* Fermeture du lecteur plein écran : cible de clic = tout le disque, au-dessus du reste */
 .close-btn { position: absolute; top: 24px; left: 28px; z-index: 5; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; color: #fff;
@@ -693,17 +692,9 @@ button.fp-btn:hover, .fp-vol:hover { opacity: 1; }
 .eq i:nth-child(2) { animation-delay: -.35s; } .eq i:nth-child(3) { animation-delay: -.7s; }
 .eq.paused i { animation-play-state: paused; }
 @keyframes eq { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
-/* Flow en cours : petit nuage blanc sur sa pochette, sur l'accueil seulement ; animé pendant la lecture, en points en pause.
-   Ailleurs il n'est pas affiché (rien n'est calculé), et il s'arrête sous le grand lecteur ou fenêtre cachée (voir html.bg). */
-.flow-pulse { position: absolute; inset: 0; z-index: 1; display: none; align-items: center; justify-content: center; gap: .8%; pointer-events: none; }
-html.flow-on .home-row .flow-pulse { display: flex; }
-.flow-pulse i { width: calc(var(--w) * 1%); height: calc(var(--h) * 1%); border-radius: 50%; background: #fff; box-shadow: 0 0 8px rgba(255, 255, 255, .35); transform: scaleY(var(--rest)); transition: transform .3s var(--ease); }
-html.flow-playing .flow-pulse i { animation: flow-pulse var(--d) ease-in-out var(--delay) infinite alternate; }
-html:has(#full.open) .flow-pulse i { animation-play-state: paused; }
 /* Flow : file sans fin, répéter ou mélanger n'a pas de sens. Boutons retirés, les autres se rapprochent (avant, leur place
    restait vide : un trou de chaque côté). Le bouton lecture reste centré. */
 html.flow-on #repeat, html.flow-on #shuffle, html.flow-on #frepeat, html.flow-on #fshuffle { display: none; }
-@keyframes flow-pulse { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
 
 /* ---- Paroles (lecteur plein écran) */
 .lyrics { display: none; }
@@ -839,6 +830,10 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .hist-on { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; border-radius: 8px; background: rgba(0, 0, 0, .5); }
 :is(.hist-row, .track).active .hist-on { display: flex; }
 .hist-on .eq { padding-right: 0; }
+/* Flow en cours, sur l'accueil seulement : la même vague à la place de son dessin. Avant, sept grosses bulles blanches. */
+html.flow-on .home-row .art > .hist-on { display: flex; border-radius: 0; pointer-events: none; }
+html.flow-on .home-row .flow-art .ic { opacity: 0; }
+.flow-art + .hist-on { background: none; }
 /* Vague : cinq barres centrées, de hauteurs différentes, qui ondulent l'une après l'autre. Survol d'une ligne : le bouton pause à sa
    place, sur la même pochette assombrie. */
 .eq.wave { align-items: center; gap: 2.5px; height: 22px; }
@@ -846,7 +841,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; -webkit-user-select:
 .wave i:nth-child(1) { height: 9px; --d: 0s; } .wave i:nth-child(2) { height: 16px; --d: -.88s; } .wave i:nth-child(3) { height: 22px; --d: -.66s; }
 .wave i:nth-child(4) { height: 14px; --d: -.44s; } .wave i:nth-child(5) { height: 8px; --d: -.22s; }
 @keyframes wave { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.45); } }
-html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i, html .flow-pulse.unseen i { animation-play-state: paused; }
+html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i { animation-play-state: paused; }
 .track .hist-on { pointer-events: none; }
 .track.active .t-play { z-index: 1; background: none; }
 .track.active:is(:hover, :focus-visible) .wave, .picking .hist-on { opacity: 0; }
@@ -991,7 +986,7 @@ html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i, html .flow-pulse.un
 
 /* Mon mois (récap mensuel de Deezer) */
 .mm-head { display: flex; align-items: center; gap: 13px; margin: 8px 0 21px; }
-.mm-head h1 { margin: 0; min-width: 220px; text-align: center; }
+.mm-head h1 { margin: 0; min-width: 220px; text-align: center; font-size: 44px; letter-spacing: -.02em; }
 /* Pas de mois avant ou après : flèche cachée (place gardée), comme sur l'iPhone. Avant, une flèche grisée. */
 .mm-head .icon-btn[disabled] { visibility: hidden; }
 .mm-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 13px; }
@@ -1065,7 +1060,7 @@ html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i, html .flow-pulse.un
 .mm-foot { margin-top: 21px; }
 
 /* Stats › Tout : écoutes depuis le début */
-.hs-title { margin: 8px 0 2px; }
+.hs-title { margin: 8px 0 2px; font-size: 44px; letter-spacing: -.02em; }
 .hs-date { margin: 0 0 14px; font-weight: 500; }
 .hs-date span { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .hs-picks { display: flex; flex-wrap: wrap; gap: 0 14px; }
@@ -1145,7 +1140,7 @@ html:has(#full.open) .wave i, .unseen .wave i, .eq.unseen i, html .flow-pulse.un
    semi-transparent s'additionnait là où les traits se chevauchent : les pointes de l'aléatoire paraissaient vides. */
 .icon-btn.mode { color: var(--fg); }
 .icon-btn.mode .ic { opacity: .6; transition: opacity .2s var(--ease); }
-.icon-btn.mode:hover .ic, .icon-btn.mode.active .ic { opacity: 1; }
+.icon-btn.mode:hover .ic, .icon-btn.mode:is(.active, .on) .ic { opacity: 1; }
 
 /* Aléatoire : même épaisseur de trait que l'icône de l'iPhone (les autres icônes à traits restent à 2,2). */
 [data-icon="shuffle"] .ic.line { stroke-width: 2; }
@@ -1250,21 +1245,22 @@ html:not(.flow-on) :is(#fdislike, #fflow, #bdislike, #bflow) { display: none; }
 .refused h4 { margin: 8px 5px 5px; }
 .dz-thumb.round { border-radius: 50%; }
 .dz-name small { display: block; color: var(--muted); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-/* Nouvelle version */
-.update-box { width: min(480px, calc(100% - 48px)); outline: none; }
-.update-ver { margin: -8px 0 0; color: var(--accent-text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.update-notes { max-height: 46vh; overflow-y: auto; padding: 13px 13px; border-radius: 8px; background: rgba(255, 255, 255, .06); font-size: 13px; line-height: 1.5; user-select: text; }
+/* Nouvelle version : même fenêtre que sur iPhone */
+.update-box { width: min(420px, calc(100% - 48px)); border-radius: 16px; outline: none; }
+.update-box h3 { font-weight: 600; }
+.update-ver { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
+.update-notes { max-height: 46vh; overflow-y: auto; font-size: 14px; line-height: 1.45; user-select: text; }
 .update-notes p { margin: 0 0 8px; font-weight: 600; }
-.update-notes .title { color: var(--accent-text); }
 .update-notes .bullet { position: relative; padding-left: 13px; font-weight: 400; }
-.update-box .modal-actions .btn { flex: 1; justify-content: center; text-align: center; }
-.update-discord { display: flex; align-items: center; gap: 13px; padding: 8px 13px; border-radius: 8px; text-align: left; background: #5865f2; color: #fff; transition: background .2s; } /* violet-bleu de Discord */
-.update-discord:hover { background: #4752c4; }
+.update-notes .bullet::before { content: "•"; position: absolute; left: 0; color: var(--muted); }
+.update-box .modal-actions .btn { flex: 1; justify-content: center; text-align: center; border-radius: 8px; }
+.update-box .btn.primary { background: var(--accent); color: var(--on); }
+.update-discord { display: flex; align-items: center; gap: 13px; padding: 14px 0 5px; border-top: 1px solid var(--line); text-align: left; font-size: 14px; }
 .update-discord > span:nth-child(2) { flex: 1; }
-.update-discord small { display: block; font-size: 12px; }
-.update-discord [data-icon="discord"] { font-size: 26px; }
+.update-discord:hover > span:nth-child(2) { text-decoration: underline; }
+.update-discord .ic { color: var(--muted); }
+.update-discord [data-icon="discord"] { font-size: 22px; }
 .update-discord [data-icon="arrow-out"] { font-size: 16px; }
-.update-notes .bullet::before { content: "•"; position: absolute; left: 2px; color: var(--accent-text); }
 /* Titres sélectionnés */
 .upload, .pick-bar { display: flex; align-items: center; gap: var(--f3); max-width: 100%; padding: var(--f3) var(--f4); border-radius: 8px; border: 1px solid var(--line);
   background: var(--pop); box-shadow: 0 14px 40px rgba(0, 0, 0, .5); }

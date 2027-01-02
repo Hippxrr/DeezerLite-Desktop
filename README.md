@@ -190,6 +190,7 @@ layout = "normal"          # normal | mini | borderless
 [vars]
 accent = "#a238ff"
 bg = "#111013"
+# on = "#111"           # dark text on buttons, for a light accent
 ```
 
 ---
