@@ -61,15 +61,17 @@ def ico(path, choice):
 
 def iphone(repo):
     assets = repo / "ios" / "DeezerLite" / "Assets.xcassets"
-    for name, choice in (("", "violet"), ("White", "white"), ("BlackViolet", "black-violet"), ("BlackWhite", "black-white")):
+    # « BlackViolet » : la même que celle par défaut, gardée pour ceux qui l'avaient choisie avant (sans aperçu dans les Réglages).
+    for name, choice in (("", "black-violet"), ("Violet", "violet"), ("White", "white"), ("BlackViolet", "black-violet"), ("BlackWhite", "black-white")):
         app = "AppIcon" + (f"-{name}" if name else "")
         for path, size in ((assets / f"{app}.appiconset" / f"{app}.png", 1024),
                            (assets / f"IconPreview{name}.imageset" / f"IconPreview{name}.png", 180)):
-            icon(size, choice, rounded=False).convert("RGB").save(path, optimize=True)  # sans transparence, demandé par iOS
+            if path.parent.exists():
+                icon(size, choice, rounded=False).convert("RGB").save(path, optimize=True)  # sans transparence, demandé par iOS
     # Écran d'ouverture : 120 points, mêmes mesures que `LaunchLines` (RootView.swift), qui le redessine par-dessous.
     for k in (2, 3):
         logo(120 * k, VIOLET, 120 * k * 0.7425).save(assets / "LaunchLogo.imageset" / f"LaunchLogo@{k}x.png", optimize=True)
-    icon(512, "violet").save(repo / "docs" / "logo.png", optimize=True)
+    icon(512, "black-violet").save(repo / "docs" / "app-icon.png", optimize=True)
 
 
 def main():
