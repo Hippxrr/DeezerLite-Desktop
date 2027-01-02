@@ -630,6 +630,15 @@ fn search_artists(items: &[Value], query: &str) -> (Vec<Card>, Option<Card>) {
     (found.into_iter().map(|(_, _, c)| c).collect(), top)
 }
 
+/// L'artiste cherché signe l'un des trois premiers titres trouvés. Sinon, c'est un titre de chanson qu'on cherche : avant, « get
+/// lucky » montrait en tête un inconnu de ce nom (4 900 fans), et « thriller » un autre, au-dessus de la chanson.
+fn signs_first_tracks(tracks: &[Value], artist: u64) -> bool {
+    tracks.iter().take(3).any(|t| {
+        let others = t.get("ARTISTS").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        vn(t, "ART_ID") == artist || others.iter().any(|a| vn(a, "ART_ID") == artist)
+    })
+}
+
 /// Nom réduit pour le comparer à une recherche : minuscules, sans accents, sans espaces ni ponctuation (« Booska-P » et
 /// « booskap » donnent la même chose).
 fn search_key(s: &str) -> String {
@@ -716,6 +725,7 @@ impl DeezerClient {
         };
         let uid = self.user_id().await.unwrap_or(0);
         let (artists, top_artist) = search_artists(data(&r, "ARTIST"), query);
+        let top_artist = top_artist.filter(|a| signs_first_tracks(data(&r, "TRACK"), a.id));
         Ok(SearchResults {
             tracks: tracks(data(&r, "TRACK")),
             albums: album_cards(data(&r, "ALBUM")),
@@ -1820,6 +1830,17 @@ mod tests {
         assert_eq!(found[0].subtitle, "9\u{202f}028\u{202f}132 fans");
         assert!(top.is_none(), "rien de tapé : pas d'artiste en tête");
         assert_eq!(search_artists(&items, "ninho").1.map(|c| c.id), Some(2));
+    }
+
+    #[test]
+    fn top_artist_must_sign_one_of_the_first_tracks() {
+        // Chanson cherchée : l'artiste du même nom n'a rien à voir avec elle.
+        let song = [json!({ "ART_ID": "27" }), json!({ "ART_ID": "28" }), json!({ "ART_ID": "29" }), json!({ "ART_ID": "5" })];
+        assert!(!signs_first_tracks(&song, 5));
+        // Artiste cherché : premier titre à lui, ou en duo.
+        assert!(signs_first_tracks(&song, 28));
+        assert!(signs_first_tracks(&[json!({ "ART_ID": "1", "ARTISTS": [{ "ART_ID": "1" }, { "ART_ID": "5" }] })], 5));
+        assert!(!signs_first_tracks(&[], 5));
     }
 
     /// Ce que Deezer renvoie pour « booskap » (extrait) : Booska-P en tête, pas l'homonyme exact moins suivi ni l'artiste

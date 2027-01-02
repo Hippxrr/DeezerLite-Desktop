@@ -1,6 +1,8 @@
-<p align="center"><img src="docs/logo.png" width="112" alt="Deezer Lite logo"></p>
+<div align="center">
 
-# 🎧 Deezer Lite · Desktop
+<img src="docs/logo.png" width="128" alt="Deezer Lite logo">
+
+# Deezer Lite · Desktop
 
 ![Version](https://img.shields.io/badge/version-3.2.1-a238ff)
 ![Windows](https://img.shields.io/badge/Windows-WebView2-0078D4)
@@ -8,6 +10,8 @@
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
+
+</div>
 
 A lightweight Deezer client for **Windows and macOS**: networking, audio and the play queue run in **Rust**, and the
 interface is a thin layer of plain HTML, CSS and JavaScript, without any framework.
@@ -126,6 +130,7 @@ The same `.dmg` works on Intel and Apple silicon Macs.
 - **Queue** to rearrange by drag and drop, with the tracks already played.
 - **Floating cover**: the cover alone in a small window you can move and resize, with the playback buttons.
 - **Ten plain themes**, plus a [theme file](#-custom-theme) of your own.
+- **Four app icons** on Windows, for the window, the taskbar and the shortcuts.
 
 ### On your computer
 

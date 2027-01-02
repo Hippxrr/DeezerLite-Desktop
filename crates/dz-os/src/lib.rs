@@ -249,6 +249,163 @@ pub fn small_icon_size() -> u32 {
     16
 }
 
+/// Icône d'une fenêtre, lue dans un fichier .ico : la petite (barre de titre) et la grande (Alt+Tab, et barre des tâches
+/// quand l'app n'a pas de raccourci). Avant, Tauri ne donnait que la petite.
+#[cfg(windows)]
+pub fn set_window_icon(hwnd: *mut c_void, ico: &std::path::Path) {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // Icônes déjà lues, gardées : une fenêtre créée ou un choix déjà vu n'en charge pas de nouvelles.
+    static LOADED: std::sync::Mutex<Vec<(std::path::PathBuf, i32, isize)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut loaded) = LOADED.lock() else { return };
+    let path = wide(ico);
+    // SAFETY: `path` finit par zéro et vit jusqu'au retour ; une fenêtre fermée entre-temps fait échouer les appels, sans plus.
+    unsafe {
+        let mut icons = Vec::new();
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            let known = loaded.iter().find(|(p, s, _)| p == ico && *s == size).map(|(_, _, icon)| *icon);
+            let icon = known.unwrap_or_else(|| LoadImageW(std::ptr::null_mut(), path.as_ptr(), IMAGE_ICON, size, size, LR_LOADFROMFILE) as isize);
+            if icon == 0 {
+                continue;
+            }
+            if known.is_none() {
+                loaded.push((ico.to_path_buf(), size, icon));
+            }
+            icons.push((kind, icon));
+        }
+        // Liste rendue avant l'envoi : il attend le fil de la fenêtre, qui peut lui-même attendre cette liste.
+        drop(loaded);
+        for (kind, icon) in icons {
+            SendMessageW(hwnd, WM_SETICON, kind as usize, icon);
+        }
+    }
+}
+
+/// Même icône sur les raccourcis de l'app (menu Démarrer, Bureau, barre des tâches). C'est celle du menu Démarrer que Windows 11
+/// montre dans la barre des tâches, même app ouverte. Avant, ce raccourci prenait l'icône de l'exe, que Windows garde en cache :
+/// après une mise à jour, la barre montrait encore l'ancienne. Un raccourci absent, ou qui ouvre un autre programme que celui-ci,
+/// n'est pas touché. `windows` : fenêtres ouvertes, dont le bouton est refait après un changement. Sur un fil à part ; deux choix
+/// rapides passent l'un après l'autre, et c'est toujours le dernier qui reste.
+#[cfg(windows)]
+pub fn set_shortcuts_icon(links: Vec<std::path::PathBuf>, ico: std::path::PathBuf, windows: Vec<isize>) -> std::thread::JoinHandle<()> {
+    static WANTED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Ok(mut wanted) = WANTED.lock() {
+        *wanted = Some(ico);
+    }
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let _one_at_a_time = BUSY.lock();
+        let Some(ico) = WANTED.lock().ok().and_then(|w| w.clone()) else { return };
+        let Ok(exe) = std::env::current_exe() else { return };
+        // SAFETY: COM n'est initialisé que pour ce fil, qui s'arrête juste après.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut changed = false;
+        for link in links.iter().filter(|l| l.exists()) {
+            changed |= set_shortcut_icon(link, &exe, &ico).unwrap_or(false);
+        }
+        if changed {
+            let _ = refresh_taskbar_buttons(&windows);
+        }
+    })
+}
+
+/// Retire puis remet le bouton de chaque fenêtre affichée : sans ça, la barre des tâches ne relit l'icône qu'au prochain lancement.
+#[cfg(windows)]
+fn refresh_taskbar_buttons(windows: &[isize]) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: COM est initialisé sur ce fil ; une fenêtre fermée entre-temps n'est plus visible, ou l'appel échoue.
+    unsafe {
+        let bar: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+        bar.HrInit()?;
+        for w in windows.iter().map(|w| *w as *mut c_void).filter(|w| IsWindowVisible(*w) != 0) {
+            bar.DeleteTab(HWND(w))?;
+            bar.AddTab(HWND(w))?;
+        }
+    }
+    Ok(())
+}
+
+/// `Ok(true)` : raccourci changé.
+#[cfg(windows)]
+fn set_shortcut_icon(link: &std::path::Path, exe: &std::path::Path, ico: &std::path::Path) -> windows::core::Result<bool> {
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READWRITE};
+    use windows::Win32::UI::Shell::{IShellLinkW, SHChangeNotify, ShellLink, SHCNE_UPDATEITEM, SHCNF_PATHW};
+    let (link, ico) = (wide(link), wide(ico));
+    let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]);
+    // SAFETY: textes finis par zéro, vivants jusqu'au retour ; COM est initialisé sur ce fil.
+    unsafe {
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = shell.cast()?;
+        file.Load(PCWSTR(link.as_ptr()), STGM_READWRITE)?;
+        let (mut target, mut now, mut index) = ([0u16; 1024], [0u16; 1024], 0);
+        shell.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+        shell.GetIconLocation(&mut now, &mut index)?;
+        if !text(&target).eq_ignore_ascii_case(&exe.to_string_lossy()) || text(&now) == text(&ico) {
+            return Ok(false);
+        }
+        shell.SetIconLocation(PCWSTR(ico.as_ptr()), 0)?;
+        file.Save(PCWSTR(link.as_ptr()), true)?;
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(link.as_ptr().cast()), None);
+    }
+    Ok(true)
+}
+
+#[cfg(all(test, windows))]
+mod icon_tests {
+    use super::*;
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
+    fn ico() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/icons/app-white.ico")
+    }
+
+    #[test]
+    fn window_gets_both_icons() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, ICON_BIG, ICON_SMALL, WM_GETICON};
+        let hwnd = create_helper_hwnd().unwrap();
+        set_window_icon(hwnd, &ico());
+        for kind in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: fenêtre créée par ce test, sur ce fil.
+            assert_ne!(unsafe { SendMessageW(hwnd, WM_GETICON, kind as usize, 0) }, 0);
+        }
+    }
+
+    #[test]
+    fn only_our_shortcut_changes() {
+        let dir = std::env::temp_dir().join(format!("dz-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (link, exe) = (dir.join("essai.lnk"), std::env::current_exe().unwrap());
+        // SAFETY: COM initialisé sur ce fil ; textes finis par zéro et vivants pendant les appels.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            shell.SetPath(PCWSTR(wide(&exe).as_ptr())).unwrap();
+            shell.cast::<IPersistFile>().unwrap().Save(PCWSTR(wide(&link).as_ptr()), true).unwrap();
+        }
+        assert!(!set_shortcut_icon(&link, std::path::Path::new("C:/autre.exe"), &ico()).unwrap());
+        assert!(set_shortcut_icon(&link, &exe, &ico()).unwrap());
+        assert!(!set_shortcut_icon(&link, &exe, &ico()).unwrap(), "déjà posée : rien à refaire");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(windows)]
+fn wide(path: &std::path::Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
 /// Fenêtre qu'on ne voit nulle part : entièrement recouverte par d'autres, ou sur un autre bureau virtuel. WebView2 ne le dit pas à la
 /// page (elle se croit visible), contrairement au moteur web de macOS. Dans le doute, `false` : une animation continue pour rien,
 /// plutôt qu'une page figée sous les yeux. Mêmes règles que Chrome pour les fenêtres qui laissent voir à travers.

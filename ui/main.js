@@ -2,9 +2,8 @@
 const tauri = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
 translatePage();
-// Logo de démarrage : choix mémorisé lu tout de suite, pour ne pas afficher l'autre logo une fraction de seconde.
 
-// Départ de l'écran d'ouverture : l'app (ou la connexion) est déjà affichée dessous ; le cœur part en onde puis en points
+// Départ de l'écran d'ouverture : l'app (ou la connexion) est déjà affichée dessous ; les lignes du logo filent vers la droite
 // (voir style.css), puis l'écran est retiré. Une seule fois, même si plusieurs appels arrivent.
 let splashLeaving = false;
 function leaveSplash() {
@@ -5764,6 +5763,19 @@ function start() {
     saveNav();
     location.reload();
   }
+  // Icône de l'app (Windows) : gardée par le cœur, qui la pose sur la fenêtre, la barre des tâches et les raccourcis.
+  const APP_ICONS = [["black-violet", tr("Noire, logo violet")], ["violet", tr("Violette")], ["white", tr("Blanche")], ["black-white", tr("Noire, logo blanc")]];
+  let appIcon = null;
+  function appIconRow(paint) {
+    if (appIcon === null) {
+      appIcon = ""; // demandée une seule fois, même sans réponse
+      invoke("app_icon").then((id) => { if (!id) return; appIcon = id; if (document.getElementById("settings")) settingsPaint?.(); }, logErr);
+    }
+    return setRow("image", tr("Icône"), h("div", { class: "icon-choices", role: "radiogroup", "aria-label": tr("Icône") }, APP_ICONS.map(([id, name]) =>
+      h("button", { role: "radio", "aria-checked": String(id === appIcon), "aria-label": name, title: name, onclick: async () => {
+        try { await invoke("set_app_icon", { name: id }); appIcon = id; paint(); } catch (e) { err(e); }
+      } }, h("img", { src: `icon-${id}.png`, alt: "" })))));
+  }
   function appearanceTab(paint) {
     return [
       setGroup(tr("Thème"), h("div", { class: "theme-grid", role: "radiogroup", "aria-label": tr("Thème") }, THEMES.map(([id, name]) =>
@@ -5771,6 +5783,7 @@ function start() {
           h("span", { class: "theme-prev", "data-theme": id }),
           h("span", { class: "theme-name" }, name))))),
       setGroup(tr("Général"),
+        IS_MAC ? null : appIconRow(paint),
         setRow("globe", tr("Langue"), radios(tr("Langue"), [["fr", "Français"], ["en", "English"]], (id) => LANG === id, (id) => { if (id !== LANG) setLang(id); })),
         setRow("house", tr("Page au lancement"), radios(tr("Page au lancement"), [["home", tr("Accueil")], ["search", tr("Rechercher")], ["library", tr("Bibliothèque")], ["last", tr("Dernière ouverte")]],
           (id) => id === startPage, (id) => { startPage = id; store("start_page", id); paint(); }))),

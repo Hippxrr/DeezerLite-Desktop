@@ -55,32 +55,24 @@ input[type=password], input[type=search], input[type=text], input:not([type]) { 
 
 /* Connexion */
 .center-screen { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 13px; text-align: center; padding: 21px; }
-/* Ouverture : le cœur en barres du logo. Au départ, ses barres se séparent en onde, se resserrent en une ligne de points en
-   léger arc et s'effacent sur l'app, déjà affichée derrière (voir `leaveSplash`). */
+/* Ouverture : le logo, un D fait de sillons. Au départ, ses lignes s'écartent, puis filent vers la droite et disparaissent sur
+   l'app, déjà affichée derrière (voir `leaveSplash`). Avant, un cœur fait de barres. */
 #splash { position: fixed; inset: 0; z-index: 100; background: var(--bg); transition: background-color .35s ease-out .1s; }
 #splash.p2 { background-color: transparent; }
-.launch-heart { position: relative; width: 120px; height: 120px; transition: opacity .15s ease-out; }
-.launch-heart i { position: absolute; left: calc((var(--x) - var(--w) / 2) * 1px); top: calc((var(--y) - var(--h) / 2) * 1px);
-  width: calc(var(--w) * 1px); height: calc(var(--h) * 1px); border-radius: 50%;
-  background: linear-gradient(135deg, #b86cfb, #9045ef) calc((var(--w) / 2 - var(--x)) * 1px) calc((var(--h) / 2 - var(--y)) * 1px) / 120px 120px no-repeat;
-  transition: transform .18s ease-out; }
-/* Mesures des 9 barres (px, carré de 120) : comme sur iPhone. */
-.launch-heart i:nth-child(1) { --x: 3; --y: 35.83; --w: 6.67; --h: 27.67; --dx: -10; --wave: 0.85; --dy: 16.17; --dot: 0.1446; }
-.launch-heart i:nth-child(2) { --x: 14.67; --y: 38.83; --w: 12; --h: 62.33; --dx: -7.5; --wave: 0.6; --dy: 17.17; --dot: 0.0642; }
-.launch-heart i:nth-child(3) { --x: 26.67; --y: 44.17; --w: 19.67; --h: 88.33; --dx: -5; --wave: 0.8; --dy: 15.83; --dot: 0.0453; }
-.launch-heart i:nth-child(4) { --x: 42.33; --y: 55.5; --w: 18.5; --h: 96.33; --dx: -2.5; --wave: 0.5; --dy: 8.5; --dot: 0.0415; }
-.launch-heart i:nth-child(5) { --x: 59.33; --y: 71.83; --w: 23; --h: 95.67; --dx: 0; --wave: 0.7; --dy: -3.83; --dot: 0.0418; }
-.launch-heart i:nth-child(6) { --x: 76.33; --y: 55.5; --w: 18.5; --h: 96.33; --dx: 2.5; --wave: 0.5; --dy: 8.5; --dot: 0.0415; }
-.launch-heart i:nth-child(7) { --x: 91.67; --y: 44.17; --w: 19.67; --h: 88.33; --dx: 5; --wave: 0.8; --dy: 15.83; --dot: 0.0453; }
-.launch-heart i:nth-child(8) { --x: 105; --y: 38.83; --w: 12; --h: 62.33; --dx: 7.5; --wave: 0.6; --dy: 17.17; --dot: 0.0642; }
-.launch-heart i:nth-child(9) { --x: 116; --y: 35.83; --w: 6.67; --h: 27.67; --dx: 10; --wave: 0.85; --dy: 16.17; --dot: 0.1446; }
-#splash.p1 .launch-heart i { transform: translateX(calc(var(--dx) * 1px)) scaleY(var(--wave)); }
-#splash.p2 .launch-heart i { transform: translate(calc(var(--dx) * 1px), calc(var(--dy) * 1px)) scale(.4, var(--dot)); transition: transform .2s ease-in; }
-#splash.p3 .launch-heart { opacity: 0; }
+.launch-logo { width: 120px; height: 120px; overflow: visible; fill: none; stroke: #944af0; stroke-width: 8.5; transition: opacity .15s ease-out; }
+.launch-logo path { stroke-dasharray: 1 1; transition: transform .18s ease-out; }
+.launch-logo .bar { fill: #944af0; stroke: none; transform-origin: 52.25px 50px; }
+#splash.p1 .launch-logo path:nth-child(1) { transform: translateX(5px); }
+#splash.p1 .launch-logo path:nth-child(2) { transform: translateX(-5px); }
+/* Chaque ligne se raccourcit par ses deux bouts, vers la pointe droite du D (pas au milieu : les bouts n'ont pas la même longueur). */
+#splash.p2 .launch-logo path { stroke-dasharray: 0 1; stroke-dashoffset: -.459; transition: transform .2s ease-in, stroke-dasharray .2s ease-in, stroke-dashoffset .2s ease-in; }
+#splash.p2 .launch-logo path:nth-child(2) { stroke-dashoffset: -.606; }
+#splash.p2 .launch-logo .bar { transform: scaleX(0); }
+#splash.p3 .launch-logo { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
-  #splash, .launch-heart, .launch-heart i { transition: opacity .3s ease-out; }
+  #splash, .launch-logo, .launch-logo path { transition: opacity .3s ease-out; }
   #splash.p1 { opacity: 0; }
-  #splash.p1 .launch-heart i, #splash.p2 .launch-heart i { transform: none; }
+  #splash.p1 .launch-logo path:nth-child(n) { transform: none; }
 }
 .hint { color: var(--muted); font-size: 13px; margin: 0; }
 /* Aligné à gauche, comme les pages de l'app. Avant : une grosse icône, le nom de l'app et tout au centre. */
@@ -555,6 +547,10 @@ html[data-vt="close"]::view-transition-image-pair(cover) { animation: vt-r-close
 .theme-prev { position: relative; display: block; height: 64px; margin-bottom: 5px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); overflow: hidden; }
 .theme-prev::before { content: ""; position: absolute; inset: 0 72% 0 0; background: var(--side); }
 .theme-prev::after { content: ""; position: absolute; right: 9px; bottom: 9px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); }
+.icon-choices { display: flex; gap: var(--f2); }
+.icon-choices button { padding: 3px; border-radius: 12px; border: 2px solid transparent; }
+.icon-choices button[aria-checked="true"] { border-color: rgba(255, 255, 255, .85); }
+.icon-choices img { display: block; width: 40px; height: 40px; }
 .theme-name { padding: 0 5px; font-weight: 600; font-size: 14px; }
 
 /* ---- Réglages : rubriques en haut, une colonne de cartes ; une ligne = une icône, un titre, un contrôle */

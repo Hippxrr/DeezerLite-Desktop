@@ -202,6 +202,7 @@ async fn open_cover_window(app: AppHandle) {
             builder = builder.center();
         }
         let Ok(win) = builder.build() else { return };
+        apply_app_icon(&app);
         // macOS : une fenêtre qui n'est pas au premier plan ne reçoit pas les mouvements de la souris, et les commandes
         // de la pochette n'apparaissaient qu'après un clic. AppKit prévient l'app quand la souris entre ou sort de la
         // fenêtre, même en arrière-plan (voir `cover_hover`). Avant : la position du pointeur était relevée toutes les
@@ -1369,6 +1370,7 @@ async fn login_with_web(app: AppHandle, state: State<'_, AppState>) -> Result<Se
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(std::env::temp_dir().join("deezer-lite-login-profile"));
     let win = builder.build().map_err(|e| IpcError::Other(e.to_string()))?;
+    apply_app_icon(&app);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let arl = loop {
@@ -1667,6 +1669,11 @@ async fn wipe_data(app: AppHandle, state: State<'_, AppState>) -> Result<(), Ipc
     let deleted = dz_os::delete_arl();
     state.api.clear_session().await;
     deleted?;
+    // L'icône choisie est dans les données effacées : les raccourcis reprennent celle de l'exe, sinon ils n'en auraient plus.
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = dz_os::set_shortcuts_icon(app_shortcuts(&app), exe, Vec::new()).join();
+    }
     let path = app.path();
     let mut dirs = vec![config_dir(&app)];
     dirs.extend(path.app_data_dir().ok());
@@ -2092,6 +2099,80 @@ fn config_dir(app: &AppHandle) -> PathBuf {
     app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// Icônes au choix (Réglages > Apparence) ; la première est celle de l'exe. Dessinées par tools/make_icon.py.
+#[cfg(windows)]
+const APP_ICONS: [(&str, &[u8]); 4] = [
+    ("black-violet", include_bytes!("../icons/app-black-violet.ico")),
+    ("violet", include_bytes!("../icons/app-violet.ico")),
+    ("white", include_bytes!("../icons/app-white.ico")),
+    ("black-white", include_bytes!("../icons/app-black-white.ico")),
+];
+#[cfg(windows)]
+const APP_ICON_FILE: &str = "app-icon.txt";
+
+/// Icône choisie, lue ici et pas dans la page : elle est posée avant que la page soit chargée.
+#[cfg(windows)]
+fn chosen_icon(app: &AppHandle) -> (&'static str, &'static [u8]) {
+    let name = std::fs::read_to_string(config_dir(app).join(APP_ICON_FILE)).unwrap_or_default();
+    APP_ICONS.into_iter().find(|(n, _)| *n == name).unwrap_or(APP_ICONS[0])
+}
+
+/// Pose l'icône choisie sur les fenêtres ouvertes et les raccourcis (Windows). Appelée au lancement et pour chaque fenêtre créée.
+#[cfg(windows)]
+fn apply_app_icon(app: &AppHandle) {
+    let (name, bytes) = chosen_icon(app);
+    // La taille dans le nom : un dessin changé par une mise à jour a un autre nom, et Windows ne ressort pas l'ancien de son cache.
+    let path = config_dir(app).join(format!("icon-{name}-{}.ico", bytes.len()));
+    if !path.exists() && std::fs::write(&path, bytes).is_err() {
+        return;
+    }
+    let mut windows = Vec::new();
+    for (label, w) in app.webview_windows() {
+        if label != TRAY_LABEL {
+            if let Ok(hwnd) = w.hwnd() {
+                dz_os::set_window_icon(hwnd.0, &path);
+                windows.push(hwnd.0 as isize);
+            }
+        }
+    }
+    dz_os::set_shortcuts_icon(app_shortcuts(app), path, windows);
+}
+
+#[cfg(windows)]
+fn app_shortcuts(app: &AppHandle) -> Vec<PathBuf> {
+    let mut links = Vec::new();
+    if let Ok(roaming) = app.path().data_dir() {
+        links.push(roaming.join(r"Microsoft\Windows\Start Menu\Programs\Deezer Lite\Deezer Lite.lnk"));
+        links.push(roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Deezer Lite.lnk"));
+    }
+    links.extend(app.path().desktop_dir().map(|d| d.join("Deezer Lite.lnk")));
+    links
+}
+
+#[cfg(not(windows))]
+fn apply_app_icon(_: &AppHandle) {}
+
+#[tauri::command]
+fn app_icon(app: AppHandle) -> &'static str {
+    #[cfg(windows)]
+    return chosen_icon(&app).0;
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        ""
+    }
+}
+
+#[tauri::command]
+fn set_app_icon(app: AppHandle, name: String) -> Result<(), IpcError> {
+    #[cfg(windows)]
+    std::fs::write(config_dir(&app).join(APP_ICON_FILE), &name).map_err(|e| IpcError::Other(e.to_string()))?;
+    #[cfg(not(windows))]
+    let _ = name;
+    apply_app_icon(&app);
+    Ok(())
+}
+
 const RELEASES: &str = "https://github.com/Hippxrr/DeezerLite-Desktop/releases";
 /// Installateur de la nouvelle version trouvée (voir `check_update`) ; vide : la page des versions.
 static UPDATE_FILE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -2218,6 +2299,7 @@ fn show_main(app: &AppHandle) {
                 None => b,
             };
             if let Ok(w) = b.build() {
+                apply_app_icon(app);
                 if let Some(s) = shape {
                     #[cfg(not(target_os = "macos"))]
                     {
@@ -2495,7 +2577,7 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    // Zone de notification : logo violet seul, sans fond, identique quel que soit le choix d'icône de l'application
+    // Zone de notification : logo violet seul, sans fond (simplifié jusqu'à 24 px), identique quel que soit le choix d'icône de l'application
     // (lisible sur une barre des tâches claire comme sombre).
     let icon = tray_icon_image()
         .or_else(|| tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")).ok())
@@ -2505,7 +2587,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id("tray")
         .icon(icon)
         // Icône « modèle » : macOS la dessine lui-même en noir ou en blanc selon la barre des menus, comme ses propres
-        // icônes (le logo en barres garde sa forme). Avant, le logo violet en couleur, moins lisible sur certains fonds.
+        // icônes (le logo garde sa forme). Avant, le logo violet en couleur, moins lisible sur certains fonds.
         .icon_as_template(true)
         .tooltip("Deezer Lite")
         .show_menu_on_left_click(false)
@@ -2667,6 +2749,7 @@ fn main() {
         .setup(|app| {
             let dir = config_dir(app.handle());
             std::fs::create_dir_all(&dir)?;
+            apply_app_icon(app.handle());
 
             let api = Arc::new(DeezerClient::new().map_err(|e| IpcError::Other(e.to_string()))?);
             // Écoutes en cours ou pas encore reçues par Deezer : gardées ici (app fermée, plantage, pas de réseau).
@@ -2890,7 +2973,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            sync_episodes, app_version, check_update, open_update, open_discord, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
+            sync_episodes, app_icon, set_app_icon, app_version, check_update, open_update, open_discord, renew_flow, flow_styles, set_flow_styles, flow_styles_of, ai_filter, network_back, credits, playlist_reorder, cancel_personal_upload, latest_month_recap, set_language, ban, refused, seek_preview, playlist_remove, playlist_upload_cover, mp3_tags, mp3_cover, personal_upload, personal_update, personal_delete, convert_heic, playlist_reset_cover, set_fullscreen, track_dates, play_flow, set_volume_mode, diagnostics, log_error, clear_error_log, open_data_folder, cache_size, clear_cache, list_output_devices, set_output_device, set_eq, play_queue, tray_ready, close_tray, open_main, open_cover_window, cover_ready, close_cover_window, is_fullscreen, resize_cover, quit_app, player_snapshot, player_now, loved_ids, arm_saved_login, ui_reopened, queue_add, continue_with, resume_at, podcast, user_podcasts, latest_episodes, episodes_info, set_podcasts, set_recent, set_podcast_favorite, queue_remove, queue_move, queue_play, playlist_delete, set_crossfade, hands_free, lyrics, playlist_add, playlist_create, playlist_rename, playlist_set_public, pause, resume, next, prev, close_track, seek, set_volume,
             search, light_card, home_sections, page_view, open_mix, user_playlists, user_albums, user_artists, loved_tracks, flow, open_collection,
             set_liked, set_favorite, set_quality, set_boost, set_shuffle, set_repeat, load_theme, login_with_arl, login_with_web, auto_login, month_stats, year_stats, history_stats, import_history, delete_history, history_link, export_state, export_needs_code, send_export_code, verify_export_code, request_export, recent_listens, wipe_data, check_covers, save_image, media_cover, play_track_mix, follow_with_mix, play_from, logout, subscribe_progress,
             set_profile, profiles, switch_profile
